@@ -1078,8 +1078,7 @@ impl Loading {
                 let outputs = self.menu.menu_touch.on_touch(
                     touch,
                     self.menu_size(),
-                    false,
-                    false,
+                    horizon_client::touch::MenuOverlayMode::None,
                     false,
                     Instant::now(),
                 );
@@ -1362,6 +1361,7 @@ impl Loading {
                         title.escape();
                     }
                 }
+                MenuTouchOutput::ChatSlash | MenuTouchOutput::ChatKey(_) => {}
             }
         }
         Ok(())

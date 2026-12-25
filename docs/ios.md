@@ -204,8 +204,26 @@ Centered translucent pills along the top edge:
   - **Quick tap** a slot to pick up or place a stack (left-click).
   - **Hold stationary** on a slot (when not carrying an item) to **split half a stack**
     (right-click).
+  - Tap the top-right **`[⇧]` Quick-Move toggle pill** (beside `[✕]`) to enable Shift-click mode:
+    while highlighted, tapping any slot moves stacks directly between your inventory, hotbar,
+    chests, furnaces, and crafting tables without dragging. Quick-Move resets automatically when
+    you close the container.
   - Drag to scroll scrollable screens.
 - Tap the top-right **`[✕]`** button to close the current menu or container (`Esc`).
+
+### Chat, commands, and on-screen keyboard
+
+- **Automatic first-tap keyboard:** tapping the top-bar **Chat** button — or placing a Sign,
+  opening a Book & Quill or Command Block, or tapping an Anvil / Creative / Recipe Search text
+  field — opens the iOS software keyboard immediately on the first tap.
+- **Keyboard-safe Chat layout:** on iOS, the chat input box and recent messages sit in the top
+  half of the screen so the on-screen keyboard never hides your text.
+- **Touch command helper bar:** while Chat is open, 5 compact vector buttons appear immediately to
+  the left of **`[✕]`**:
+  - **`[/]`** — inserts `/` to start a command (tap again for `//`).
+  - **`[⇥]`** — `Tab` autocomplete for commands, coordinates, and player names.
+  - **`[▲]`** / **`[▼]`** — cycles backward and forward through chat and command history.
+  - **`[↵]`** — sends the message or runs the command (`Enter`).
 
 ### Touch Settings
 

@@ -7,7 +7,7 @@ use horizon_client::{
     held::Source,
     hud::HudBatch,
     keymapping::SNEAK,
-    touch::{MenuTouchOutput, TouchContext, TouchOutput, TouchTarget},
+    touch::{MenuOverlayMode, MenuTouchOutput, TouchContext, TouchOutput, TouchTarget},
 };
 use std::path::Path;
 use std::time::Instant;
@@ -61,9 +61,23 @@ impl Game<'_> {
             && !matches!(self.screen, Screen::Paused | Screen::Dead | Screen::Win)
     }
 
-    /// Whether the active screen is an inventory/container grid (enabling 350 ms half-stack split).
+    /// Whether the active screen is an inventory/container grid (enabling 350 ms half-stack split
+    /// and the `[⇧]` Quick-Move toggle).
     pub(super) fn touch_is_container(&self) -> bool {
         matches!(self.screen, Screen::Inventory | Screen::Creative) && !self.prompt_open()
+    }
+
+    /// Active top-right touch overlay mode for the current screen.
+    pub(super) fn touch_menu_mode(&self) -> MenuOverlayMode {
+        if !self.touch_show_close() {
+            MenuOverlayMode::None
+        } else if self.screen == Screen::Chat && !self.prompt_open() {
+            MenuOverlayMode::Chat
+        } else if self.touch_is_container() {
+            MenuOverlayMode::Container
+        } else {
+            MenuOverlayMode::CloseOnly
+        }
     }
 
     fn touch_stack_holds_use_in_air(&self, stack: &horizon_client::items::ItemStack) -> bool {
@@ -158,16 +172,19 @@ impl Game<'_> {
     /// Dispatch an incoming `WindowEvent::Touch` to either `MenuTouch` or gameplay `TouchControls`.
     pub(super) fn handle_touch_event(&mut self, event_loop: &dyn EventLoopCtl, touch: Touch) {
         self.touch.set_visible(true);
+        if !self.touch_is_container() {
+            self.menu_touch.set_quick_move(false);
+        }
         let now = Instant::now();
         if self.touch_in_menu() {
             let cancelled = self.touch.cancel();
             self.apply_touch_outputs(cancelled);
             self.pad.in_use = false;
+            let mode = self.touch_menu_mode();
             let outputs = self.menu_touch.on_touch(
                 touch,
                 self.touch_screen_px(),
-                self.touch_show_close(),
-                self.touch_is_container(),
+                mode,
                 self.carried.is_some(),
                 now,
             );
@@ -182,11 +199,15 @@ impl Game<'_> {
             let outputs = self.touch.on_touch(touch, &ctx, now);
             self.apply_touch_outputs(outputs);
         }
+        self.sync_ime();
     }
 
     /// Advance hold timers for both gameplay touch controls and container menu long-presses.
     pub(super) fn tick_touch(&mut self, event_loop: &dyn EventLoopCtl) {
         let now = Instant::now();
+        if !self.touch_is_container() {
+            self.menu_touch.set_quick_move(false);
+        }
         if self.touch_in_menu() {
             let cancelled = self.touch.cancel();
             self.apply_touch_outputs(cancelled);
@@ -323,6 +344,16 @@ impl Game<'_> {
                         log::warn!("Horizon: touch escape: {e}");
                     }
                 }
+                MenuTouchOutput::ChatSlash => {
+                    if self.screen == Screen::Chat {
+                        self.chat_type("/");
+                    }
+                }
+                MenuTouchOutput::ChatKey(key) => {
+                    if self.screen == Screen::Chat {
+                        self.chat_key_code(key, None);
+                    }
+                }
             }
         }
         self.sync_ime();
@@ -338,8 +369,9 @@ impl Game<'_> {
     }
 
     pub(super) fn draw_touch_menu_overlay(&self, batch: &mut HudBatch) {
-        if self.touch.visible() && self.touch_show_close() {
-            self.menu_touch.draw_overlay(&self.gui.atlas, batch, true);
+        let mode = self.touch_menu_mode();
+        if self.touch.visible() && mode.shows_close() {
+            self.menu_touch.draw_overlay(&self.gui.atlas, batch, mode);
         }
     }
 }

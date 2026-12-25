@@ -69,7 +69,7 @@ jobs:
           cargo test -p horizon-client-input --lib
           cargo test -p horizon-client-render --lib --no-default-features --features audio -- hud::tests::ios_auto_gui_scale settings::tests extras::tests options_ui::tests::touch_settings graphics_ui::tests
           cargo test -p horizon-client-lib --lib --no-default-features --features audio,friends -- touch no_resources
-          cargo test -p horizon-client --lib --no-default-features --features audio,friends -- ios
+          cargo test -p horizon-client --lib --no-default-features --features audio,friends -- ios no_resources ios_chat_height
       - name: Build and package iOS device IPA
         run: ./tools/ios/build.sh ipa --profile fast --out target/ios-device
       - name: Build and package iOS simulator bundle

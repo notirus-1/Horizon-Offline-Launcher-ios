@@ -898,6 +898,28 @@ impl Game<'_> {
         self.open_chat(draft.as_deref().unwrap_or(prefix), draft.is_some());
         self.ui.chat_draft_shown = draft.is_some() && self.ui.chat_screen.is_some();
     }
+    /// Keyboard-safe chat layout height: on iOS while the software keyboard or touch UI is active,
+    /// anchor the chat box and message stack in the upper 46% of the GUI so the keyboard never
+    /// covers what the player is typing; desktop always keeps `full_height`.
+    pub(super) fn chat_height_for(full_height: f32, ios_keyboard_avoid: bool) -> f32 {
+        if ios_keyboard_avoid {
+            (full_height * 0.46)
+                .round()
+                .clamp(84.0_f32.min(full_height), full_height)
+        } else {
+            full_height
+        }
+    }
+
+    fn chat_ui_height(&self, full_height: f32) -> f32 {
+        Self::chat_height_for(
+            full_height,
+            cfg!(target_os = "ios")
+                && self.screen == Screen::Chat
+                && (self.ime_allowed || self.touch.visible()),
+        )
+    }
+
     /// Open the chat box on `initial`; `is_draft` when that text is the saved
     /// draft (`ChatComponent.createScreen`), which draws grey italic until it
     /// is edited.
@@ -912,6 +934,10 @@ impl Game<'_> {
             .as_ref()
             .map_or([1280, 720], |r| [r.config.width, r.config.height]);
         let b = HudBatch::new(size);
+        let chat_h = Self::chat_height_for(
+            b.height,
+            cfg!(target_os = "ios") && (self.ime_allowed || self.touch.visible()),
+        );
         let m = Measure(&self.gui.atlas.font);
         let c = Commands {
             dispatcher: chat_tree(&self.remote),
@@ -924,7 +950,7 @@ impl Game<'_> {
             is_draft,
             self.ui.chat.recent.len(),
             b.width as i32,
-            b.height as i32,
+            chat_h as i32,
             self.chat_abilities(),
         );
         screen.auto_suggestions = self.settings.auto_suggestions;
@@ -935,6 +961,7 @@ impl Game<'_> {
         self.left = false;
         self.right = false;
         self.capture(false);
+        self.sync_ime();
     }
     /// The open chat box's text and its cursor, counted in characters; `None`
     /// while the chat screen isn't open. API @API:chat_input@.
@@ -986,6 +1013,7 @@ impl Game<'_> {
             self.screen = Screen::Playing;
             self.capture(true);
         }
+        self.sync_ime();
     }
     /// `ChatScreen.removed`: the text left in the box becomes the draft unless
     /// `shouldDiscardDraft` (closed on purpose without Save Chat Drafts, or
@@ -1346,9 +1374,10 @@ impl Game<'_> {
     }
     pub(super) fn chat_click(&mut self) {
         let cursor = self.cursor;
-        let height = self.renderer.as_ref().map_or(720.0, |r| {
+        let full_height = self.renderer.as_ref().map_or(720.0, |r| {
             HudBatch::new([r.config.width, r.config.height]).height
         });
+        let height = self.chat_ui_height(full_height);
         let m = Measure(&self.gui.atlas.font);
         let c = Commands {
             dispatcher: chat_tree(&self.remote),
@@ -1583,7 +1612,10 @@ impl Game<'_> {
         // The fractional tick makes the smooth chat extra's slide move every
         // frame; vanilla's fade reads it too.
         let now = self.visual_ticks() as f32 + self.clock.fraction() as f32;
-        self.ui.chat.draw(batch, &self.gui.atlas, now, focused);
+        let chat_h = self.chat_ui_height(batch.height);
+        self.ui
+            .chat
+            .draw_with_height(batch, &self.gui.atlas, chat_h as i32, now, focused);
     }
     /// `HoverEvent.EntityTooltipInfo.getTooltipLines`: the name when the
     /// event has one, the entity type and the UUID.
@@ -1640,7 +1672,8 @@ impl Game<'_> {
             dispatcher: chat_tree(&self.remote),
             registries: &self.ui.registries,
         };
-        screen.resize(&m, &c, batch.width as i32, batch.height as i32);
+        let chat_h = self.chat_ui_height(batch.height);
+        screen.resize(&m, &c, batch.width as i32, chat_h as i32);
         // Options.getBackgroundColor(Integer.MIN_VALUE).
         let background = if self.settings.file.bool("backgroundForChatOnly") {
             i32::MIN
@@ -1656,12 +1689,12 @@ impl Game<'_> {
         horizon_client::screen_draw::paint(batch, &self.gui.atlas, &draws);
         self.ui.chat_screen = Some(screen);
         if in_bed {
-            let button = Self::leave_bed_draws(&m, mouse, batch.width, batch.height);
+            let button = Self::leave_bed_draws(&m, mouse, batch.width, chat_h);
             horizon_client::screen_draw::paint(batch, &self.gui.atlas, &button);
         }
         // The hovered message part's tooltip (`renderComponentHoverEffect`),
         // or the text of the message tag under the cursor.
-        let height = batch.height as i32;
+        let height = chat_h as i32;
         let (cx, cy) = (f64::from(self.cursor.0), f64::from(self.cursor.1));
         let wrap = (batch.width as i32 / 2).max(200);
         // handleTagIcon: the chat-modified icons over the cursor or its message.
@@ -2563,5 +2596,20 @@ mod damage_type_registry_tests {
                 .contains(&"minecraft:is_fire".to_owned()),
             "vanilla's damage type tags stay"
         );
+    }
+
+    #[test]
+    fn ios_chat_height_avoids_software_keyboard_and_leaves_desktop_unchanged() {
+        // iPhone SE (250.0 GUI px), iPhone 15 Pro (293.0 GUI px), iPad Pro (512.0 GUI px)
+        assert_eq!(Game::chat_height_for(250.0, true), 115.0);
+        assert_eq!(Game::chat_height_for(293.0, true), 135.0);
+        assert_eq!(Game::chat_height_for(512.0, true), 236.0);
+        // Small window clamps up to 84.0, and tiny degenerate heights never exceed full_height or panic.
+        assert_eq!(Game::chat_height_for(120.0, true), 84.0);
+        assert_eq!(Game::chat_height_for(60.0, true), 60.0);
+        // Desktop / keyboard-avoid off always keeps full_height unchanged.
+        for h in [250.0, 293.0, 512.0, 120.0, 60.0] {
+            assert_eq!(Game::chat_height_for(h, false), h);
+        }
     }
 }

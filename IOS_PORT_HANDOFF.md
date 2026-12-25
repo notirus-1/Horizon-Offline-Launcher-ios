@@ -11,15 +11,15 @@
 * **Goal:** run the **game client** (`crates/horizon-client`, binary `horizon-client`) on iOS.
 * **The launcher is NOT ported.** GPUI has no iOS backend, and an iOS app cannot download+exec
   code, spawn processes, or self-update. Its jobs are replaced on iOS (see section 3).
-* **Verification status:** Waves 1–3 are committed locally on `ios-port` (`add8ae0`), and Wave 4
-  (iOS ergonomics, Touch Settings UI, `.zip` auto-import + single-`EventLoop` reload, deployment
-  target / CI hardening) is implemented on top of it. On Linux, **28+ workspace and core Apple
-  crates** cross-check cleanly for `aarch64-apple-ios` via real `rustc` (only `libmimalloc-sys`
-  and `ring` C build scripts require Xcode `xcrun`), alongside full `cargo fmt`, `cargo clippy -D
-  warnings`, host unit tests, and bundle/YAML/plist checks. Full `horizon-client` iOS linking and
-  `Horizon-iOS.ipa` / `Horizon-sim.app.zip` packaging run in `.github/workflows/ios-check.yaml`
-  (awaiting the next macOS CI run on `ios-port`). Physical iPhone/iPad testing remains (see
-  sections 4 and 7).
+* **Verification status:** Waves 1–4 are committed locally on `ios-port` (`add8ae0`, `1717997`),
+  and Wave 5 (first-tap iOS software keyboard `sync_ime`, container `[⇧]` Quick-Move toggle,
+  Chat/Command `[/] [⇥] [▲] [▼] [↵]` helper bar, and keyboard-safe top-half Chat layout) is
+  implemented on top of it. On Linux, **28+ workspace and core Apple crates** cross-check cleanly
+  for `aarch64-apple-ios` via real `rustc` (only `libmimalloc-sys` and `ring` C build scripts
+  require Xcode `xcrun`), alongside full `cargo fmt`, `cargo clippy -D warnings`, host unit tests,
+  and bundle/YAML/plist checks. Full `horizon-client` iOS linking and `Horizon-iOS.ipa` /
+  `Horizon-sim.app.zip` packaging run in `.github/workflows/ios-check.yaml` (awaiting the next
+  macOS CI run on `ios-port`). Physical iPhone/iPad testing remains (see sections 4 and 7).
 
 ## 1. What the project is (map)
 
@@ -109,7 +109,11 @@ Java (#1750)**. Upstream already gated `horizon-dualsense` for iOS (#1813).
   double-tap center sneak), open-viewport free-look drag / contextual quick tap / hold-to-mine
   expanding circle with pan-while-mining, hotbar tap + hold-to-drop stack + `[•••]` inventory
   button, double-tap Jump flight + vertical Fly Up/Down (`FlyDescend`), and direct-tap `MenuTouch`
-  (synthetic mouse/scroll events, `[✕]` close button, and container hold-to-split half stack).
+  (synthetic mouse/scroll events, `[✕]` close button, container hold-to-split half stack, `[⇧]`
+  container Quick-Move Shift-click toggle, and Chat `[/] [⇥] [▲] [▼] [↵]` helper bar). On iOS,
+  Chat uses a keyboard-safe top-half layout (`chat_height_for` / `Chat::draw_with_height`) and
+  `sync_ime()` opens the software keyboard on first tap across Chat, Signs, Books, Command Blocks,
+  Anvils, and Search fields.
   Customizable in **Options → Controls → Touch Settings…** (`Page::Touch` in `options_ui.rs`,
   `TouchSettings` persisted in `horizon-extras.txt`: style, button size `0.75..=1.50`, sensitivity
   `0.50..=2.00`, opacity `0.25..=1.00`, swap Jump & Sneak), synced with the in-game top-bar style
@@ -134,7 +138,7 @@ Java (#1750)**. Upstream already gated `horizon-dualsense` for iOS (#1813).
     hold-latch / stationary landing fixes & `DropSelectedStack` guard), `pointer_capture.rs`,
     `Suspended`/`Resumed`/`MemoryWarning` + `flush_save_for_suspend()`, and `UIKeyInput` software
     keyboard Return/IME support.
-* **Wave 4A (iOS real-device ergonomics, Touch Settings & networking):**
+* **Wave 4 (committed locally at `1717997` on `ios-port` — real-device ergonomics, Touch Settings, `.zip` reload & CI hardening):**
   * `hud.rs` iOS auto GUI scale cap (`<= 4`), `graphics_ui.rs` & `options_ui.rs`
     `target_vendor = "apple"` Metal UI gates, `settings.rs` iOS defaults (`render_distance=6`,
     `simulation_distance=6`, `auto_jump=true`), `audio.rs` stable `ios-default` fingerprint,
@@ -146,19 +150,26 @@ Java (#1750)**. Upstream already gated `horizon-dualsense` for iOS (#1813).
   * `extras.rs`, `options_ui.rs`, `en_us.json`, `touch.rs`, `game/touch.rs`, `game/options.rs`,
     `game.rs`: `TouchSettings` persisted in `horizon-extras.txt`, translated `Page::Touch` UI,
     and live button scale / sensitivity / opacity / swap Jump & Sneak / top-bar style sync.
-  * `ios.rs`: `extract_resources_zip_in(game_dir, target)` with zip-slip/symlink/macOS junk safety.
-  * `ios/Info.plist` & `docs/ios.md`: added `NSLocalNetworkUsageDescription` (keeping multicast
-    entitlement out of `ios/Entitlements.plist` for free sideloading) and documented `.zip` import,
-    Touch Settings, and Local Network vs multicast caveats.
-* **Wave 4B (Single-`EventLoop` `.zip` reload, deployment target & CI hardening):**
-  * `no_resources.rs`, `entry.rs`, `game/no_resources.rs`, `game.rs`: single-`EventLoop`
+  * `ios.rs`, `no_resources.rs`, `entry.rs`, `game/no_resources.rs`, `game.rs`:
+    `extract_resources_zip_in(game_dir, target)` + single-`EventLoop`
     `App::Missing -> App::Loading -> App::Ready` state machine reusing `Window` + `Renderer`,
-    automatic `extract_resources_zip_in()` on launch and `Resumed` (returning from Files), and
-    iOS `"Check again"` (`Action::Retry`) button with on-screen status feedback.
-  * `tools/ios/build.sh` & `.github/workflows/ios-check.yaml`: exported
-    `IPHONEOS_DEPLOYMENT_TARGET=15.0` (matching `MinimumOSVersion` while keeping `SDKROOT` unset
-    for `cc-rs`), added `--system-allocator` flag to `tools/ios/build.sh`, expanded PR paths and
-    macOS host unit tests (`horizon-threads`, `horizon-client-render` iOS/touch/graphics tests).
+    automatic `.zip` extraction on launch / `Resumed` / `"Check again"` (`Action::Retry`) with
+    on-screen status feedback.
+  * `ios/Info.plist`, `tools/ios/build.sh`, `.github/workflows/ios-check.yaml`, `docs/ios.md`:
+    added `NSLocalNetworkUsageDescription` (omitting multicast from `ios/Entitlements.plist`),
+    `IPHONEOS_DEPLOYMENT_TARGET=15.0` (with `SDKROOT` unset for `cc-rs`), `--system-allocator`
+    flag, explicit PR paths, and expanded macOS host unit tests.
+* **Wave 5 (Pocket Edition Touch Ergonomics):**
+  * First-tap iOS software keyboard opening (`Game::sync_ime()` wired in `open_chat`, `close_chat`,
+    `handle_touch_event`, and post-`tick_pad` in `RedrawRequested`).
+  * Container `[⇧]` Quick-Move toggle pill (`MenuOverlayMode::Container` in `touch.rs`, wired into
+    `Game::has_shift_down()` with automatic reset on cancel / leaving container).
+  * Pocket Edition Chat/Command helper bar (`MenuOverlayMode::Chat`: `[/]`, `[⇥]` Tab, `[▲]` /
+    `[▼]` history, `[↵]` Enter pills beside `[✕]`, pure vector icons).
+  * Keyboard-safe top-half Chat layout on iOS (`Chat::draw_with_height` in
+    `horizon-client-render/src/chat.rs` + `chat_height_for` / `chat_ui_height` in `game/chat.rs`),
+    plus updated `.github/workflows/ios-check.yaml` (`-- ios no_resources ios_chat_height`) and
+    `docs/ios.md`.
 
 ### Verification status
 
@@ -178,8 +189,9 @@ Java (#1750)**. Upstream already gated `horizon-dualsense` for iOS (#1813).
   * `cargo fmt --check`, `cargo clippy -D warnings` (both `--no-default-features --features
     audio,friends` and default desktop features), and isolated host unit tests (`horizon-threads`,
     `horizon-client-input`, `horizon-client-render` `hud`/`settings`/`extras`/`options_ui`/
-    `graphics_ui`/`server_terrain`/`crash`/`telemetry`/`audio`, `horizon-client-core` `lang`,
-    `horizon-client-lib` `touch`/`no_resources`/`title`, and `horizon-client --lib -- ios`).
+    `graphics_ui`/`server_terrain`/`crash`/`telemetry`/`audio`/`chat`, `horizon-client-core`
+    `lang`, `horizon-client-lib` `touch`/`no_resources`/`title`, and `horizon-client --lib -- ios
+    no_resources ios_chat_height`).
   * `bash -n tools/ios/build.sh` + stub smoke tests (`sim`, `device`, `ipa`, `--system-allocator`,
     `IPHONEOS_DEPLOYMENT_TARGET`, `codesign`, `sips`, `plutil`, `ditto`, `xcrun simctl`),
     `plistlib.loads` on `ios/Info.plist` & `ios/Entitlements.plist`, `ruby -ryaml` on
@@ -188,7 +200,7 @@ Java (#1750)**. Upstream already gated `horizon-dualsense` for iOS (#1813).
   * `cargo check` for `aarch64-apple-ios` and `aarch64-apple-ios-sim` with
     `IPHONEOS_DEPLOYMENT_TARGET=15.0` and `--no-default-features --features audio,friends`.
   * Host macOS unit tests (`horizon-threads`, `horizon-client-input`, `horizon-client-render`,
-    `horizon-client-lib`, `horizon-client --lib -- ios`).
+    `horizon-client-lib`, `horizon-client --lib -- ios no_resources ios_chat_height`).
   * Real Xcode/macOS build & packaging of `Horizon-iOS.ipa` and `Horizon-sim.app.zip`.
 * **Remaining / not yet tested on physical iOS hardware:**
   * Booting and playing in the iOS Simulator and on a physical iPhone/iPad (A-series GPU limits,
@@ -244,7 +256,7 @@ Java (#1750)**. Upstream already gated `horizon-dualsense` for iOS (#1813).
     `MemoryWarning` lifecycle + `flush_save_for_suspend()` (`game.rs`, `game/integrated.rs`,
     `game/split.rs`, `game/no_resources.rs`), added `UIKeyInput` software keyboard Return/IME
     support (`game.rs`, `game/startup_menu.rs`), and expanded `.github/workflows/ios-check.yaml`.
-* **Wave 4A (iOS real-device readiness, Touch Settings & networking):**
+* **Wave 4A & Wave 4B (committed at `1717997` — real-device readiness, Touch Settings, `.zip` reload & CI hardening):**
   * `crates/horizon-client-render/src/hud.rs`: added `auto_scale_for(window, limit, ios)` capping
     iOS auto GUI scale at `4` so iPad Air/Pro hotbar + `[•••]` never overlaps touch action buttons.
   * `crates/horizon-client-render/src/{graphics_ui.rs,options_ui.rs}`: switched Metal-unsupported
@@ -263,26 +275,38 @@ Java (#1750)**. Upstream already gated `horizon-dualsense` for iOS (#1813).
     `crates/horizon-client/assets/horizon/lang/en_us.json`,
     `crates/horizon-client/src/{touch.rs,game.rs,game/touch.rs,game/options.rs}`: added
     `TouchSettings` (`horizon-extras.txt`), translated `Page::Touch` under `Page::Controls`, and
-    live scaling/sensitivity/opacity/swap-jump-sneak/top-bar sync.
-  * `crates/horizon-client/src/ios.rs`: added `extract_resources_zip_in()` supporting root, `26.3/`,
-    and `horizon-client/26.3/` archives with zip-slip/symlink protection and cleanup of consumed zips.
-  * `ios/Info.plist` & `docs/ios.md`: added `NSLocalNetworkUsageDescription` (keeping multicast
-    entitlement omitted from `ios/Entitlements.plist`) and documented `.zip` import, Touch Settings,
-    and Local Network caveats. (`UIPasteboard` was intentionally deferred because `objc2-ui-kit`
-    methods are `unsafe` under `horizon-client-input`'s `#![forbid(unsafe_code)]` and depending on
-    `horizon-threads` pulls `libmimalloc-sys` into pure-Rust `horizon-client-input`.)
-* **Wave 4B (Single-`EventLoop` `.zip` reload, pre-flight fixes & CI hardening):**
-  * `crates/horizon-client/src/{no_resources.rs,entry.rs,game/no_resources.rs,game.rs}`: moved
-    `Missing` into the single-`EventLoop` `App::{Missing, Loading, Ready}` state machine reusing
-    `Window` + `Renderer`, wired `ios::extract_resources_zip_in()` on launch, `Resumed`, and iOS
-    `"Check again"` (`Action::Retry`), with on-screen status feedback when extraction fails or
-    resources are still missing.
-  * `tools/ios/build.sh` & `.github/workflows/ios-check.yaml` (pre-flight audit #34): exported
-    `IPHONEOS_DEPLOYMENT_TARGET=15.0` (matching `MinimumOSVersion`, keeping `SDKROOT` unset so
-    `cc-rs` auto-detects `iphoneos` vs `iphonesimulator`), added `--system-allocator` flag to
-    `tools/ios/build.sh`, listed explicit crate paths in `pull_request.paths`, and expanded macOS
-    host unit tests to include `horizon-threads` and `horizon-client-render` iOS/touch/graphics
-    suites.
+    live scaling/sensitivity/opacity/swap-jump-sneak/top-bar style sync (including legacy
+    `horizon.txt` style sync when switching back to `Joystick`).
+  * `crates/horizon-client/src/{ios.rs,no_resources.rs,entry.rs,game/no_resources.rs,game.rs}`:
+    added `extract_resources_zip_in()` supporting root, `26.3/`, and `horizon-client/26.3/`
+    archives with zip-slip/symlink protection and cleanup of consumed zips; folded `Missing` into
+    the single-`EventLoop` `App::{Missing, Loading, Ready}` state machine reusing `Window` +
+    `Renderer` (`take_loading`), wired auto-extraction on startup, `Resumed`, `Focused(true)`, and
+    iOS `"Check again"` (`Action::Retry`) with on-screen status feedback.
+  * `ios/Info.plist`, `tools/ios/build.sh`, `.github/workflows/ios-check.yaml`, `docs/ios.md`:
+    added `NSLocalNetworkUsageDescription` (keeping multicast entitlement omitted from
+    `ios/Entitlements.plist`), exported `IPHONEOS_DEPLOYMENT_TARGET=15.0` (keeping `SDKROOT` unset
+    for `cc-rs`), added `--system-allocator` flag to `tools/ios/build.sh`, listed explicit PR
+    paths, and expanded macOS host unit tests (`horizon-threads`, `horizon-client-render`).
+    (`UIPasteboard` was intentionally deferred because `objc2-ui-kit` methods are `unsafe` under
+    `horizon-client-input`'s `#![forbid(unsafe_code)]` and depending on `horizon-threads` pulls
+    `libmimalloc-sys` into pure-Rust `horizon-client-input`.)
+* **Wave 5 (Pocket Edition Touch Ergonomics):**
+  * `crates/horizon-client/src/{game/chat.rs,game/touch.rs,game.rs}`: wired `Game::sync_ime()` on
+    `open_chat`, `close_chat`, `handle_touch_event`, and post-`tick_pad` so iOS opens the software
+    keyboard on the first tap for Chat, Signs, Books & Quill, Command Blocks, Anvils, and Search.
+  * `crates/horizon-client/src/{touch.rs,game/touch.rs,game.rs}`: added `MenuOverlayMode`
+    (`None`, `CloseOnly`, `Container`, `Chat`), container `[⇧]` Quick-Move toggle pill wired into
+    `Game::has_shift_down()` (auto-resetting on cancel / leaving containers), and 5-button
+    pure-vector Chat/Command helper bar (`[/]`, `[⇥]` Tab, `[▲]` / `[▼]` history, `[↵]` Enter)
+    beside `[✕]` with unit tests.
+  * `crates/horizon-client-render/src/chat.rs` & `crates/horizon-client/src/game/chat.rs`: added
+    `Chat::draw_with_height` and `chat_height_for` / `chat_ui_height` (keyboard-safe top-half Chat
+    layout on iOS, desktop unchanged) + unit tests.
+  * `.github/workflows/ios-check.yaml`, `docs/ios.md`, `IOS_PORT_HANDOFF.md`: added `no_resources`
+    and `ios_chat_height` to the `horizon-client --lib` workflow test step, documented `[⇧]`
+    Quick-Move, first-tap keyboard, and Chat/Command helper bar + top-half layout, and recorded
+    Wave 4 (`1717997`) and Wave 5 in handoff docs.
 
 ## 6. First steps on a Mac
 

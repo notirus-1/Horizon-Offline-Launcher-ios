@@ -17,6 +17,7 @@ use std::f32::consts::{FRAC_1_SQRT_2, TAU};
 use std::time::{Duration, Instant};
 use winit::dpi::PhysicalPosition;
 use winit::event::{ElementState, MouseButton, Touch, TouchPhase};
+use winit::keyboard::KeyCode;
 
 // ---- Timing & gesture thresholds ----
 
@@ -218,7 +219,31 @@ pub enum TouchOutput {
     SaveStyle(TouchStyle),
 }
 
-/// Synthetic pointer, scroll, and close events emitted by [`MenuTouch`] on UI screens.
+/// Which top-right touch overlay controls [`MenuTouch`] renders and hit-tests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuOverlayMode {
+    /// No overlay controls (title screen, pause menu, death screen).
+    None,
+    /// Single top-right `[✕]` close pill (options, signs, books, command blocks, etc.).
+    CloseOnly,
+    /// Inventory/container screen: `[⇧]` Quick-Move toggle + `[✕]` close pill,
+    /// plus Pocket Edition 350 ms long-press half-stack split.
+    Container,
+    /// Chat/command screen: `[/] [⇥] [▲] [▼] [↵]` helper bar + `[✕]` close pill.
+    Chat,
+}
+
+impl MenuOverlayMode {
+    pub fn shows_close(self) -> bool {
+        !matches!(self, MenuOverlayMode::None)
+    }
+
+    pub fn is_container(self) -> bool {
+        matches!(self, MenuOverlayMode::Container)
+    }
+}
+
+/// Synthetic pointer, scroll, close, and chat helper events emitted by [`MenuTouch`] on UI screens.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MenuTouchOutput {
     CursorMoved(PhysicalPosition<f64>),
@@ -231,6 +256,8 @@ pub enum MenuTouchOutput {
         dy: f64,
     },
     Escape,
+    ChatSlash,
+    ChatKey(KeyCode),
 }
 
 // ---- Geometry & layout helpers ----
@@ -2018,9 +2045,21 @@ enum NormalScrollLock {
     Vertical,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OverlayButton {
+    Close,
+    QuickMove,
+    ChatSlash,
+    ChatTab,
+    ChatUp,
+    ChatDown,
+    ChatEnter,
+}
+
 #[derive(Clone, Copy, Debug)]
 enum MenuFingerKind {
-    CloseButton {
+    OverlayButton {
+        button: OverlayButton,
         inside: bool,
     },
     Normal {
@@ -2046,11 +2085,15 @@ struct MenuFinger {
     kind: MenuFingerKind,
 }
 
-/// Touch-to-mouse/scroll/close adapter for non-gameplay menus and inventory container screens.
+/// Touch-to-mouse/scroll/close adapter for non-gameplay menus, containers, and chat.
 #[derive(Clone, Debug, Default)]
 pub struct MenuTouch {
     active: Option<MenuFinger>,
+    quick_move: bool,
 }
+
+const MENU_QUICK_MOVE_GAP_DP: f32 = 8.0;
+const MENU_CHAT_BAR_GAP_DP: f32 = 6.0;
 
 impl MenuTouch {
     pub fn new() -> Self {
@@ -2059,6 +2102,14 @@ impl MenuTouch {
 
     pub fn is_active(&self) -> bool {
         self.active.is_some()
+    }
+
+    pub fn quick_move(&self) -> bool {
+        self.quick_move
+    }
+
+    pub fn set_quick_move(&mut self, on: bool) {
+        self.quick_move = on;
     }
 
     fn close_rect(dp_w: f32) -> RectDp {
@@ -2070,17 +2121,75 @@ impl MenuTouch {
         )
     }
 
-    /// Translate a touch event while a menu or container screen is open.
+    fn quick_move_rect(dp_w: f32) -> RectDp {
+        let close = Self::close_rect(dp_w);
+        RectDp::new(
+            close.x - MENU_QUICK_MOVE_GAP_DP - MENU_CLOSE_SIZE_DP,
+            MENU_CLOSE_TOP_DP,
+            MENU_CLOSE_SIZE_DP,
+            MENU_CLOSE_SIZE_DP,
+        )
+    }
+
+    fn button_rect(dp_w: f32, button: OverlayButton) -> RectDp {
+        let close = Self::close_rect(dp_w);
+        let chat_step = MENU_CLOSE_SIZE_DP + MENU_CHAT_BAR_GAP_DP;
+        match button {
+            OverlayButton::Close => close,
+            OverlayButton::QuickMove => Self::quick_move_rect(dp_w),
+            // Immediately left of [✕]: [/] [⇥] [▲] [▼] [↵]
+            OverlayButton::ChatEnter => RectDp::new(close.x - chat_step, close.y, close.w, close.h),
+            OverlayButton::ChatDown => {
+                RectDp::new(close.x - 2.0 * chat_step, close.y, close.w, close.h)
+            }
+            OverlayButton::ChatUp => {
+                RectDp::new(close.x - 3.0 * chat_step, close.y, close.w, close.h)
+            }
+            OverlayButton::ChatTab => {
+                RectDp::new(close.x - 4.0 * chat_step, close.y, close.w, close.h)
+            }
+            OverlayButton::ChatSlash => {
+                RectDp::new(close.x - 5.0 * chat_step, close.y, close.w, close.h)
+            }
+        }
+    }
+
+    fn buttons_for(mode: MenuOverlayMode) -> &'static [OverlayButton] {
+        match mode {
+            MenuOverlayMode::None => &[],
+            MenuOverlayMode::CloseOnly => &[OverlayButton::Close],
+            MenuOverlayMode::Container => &[OverlayButton::QuickMove, OverlayButton::Close],
+            MenuOverlayMode::Chat => &[
+                OverlayButton::ChatSlash,
+                OverlayButton::ChatTab,
+                OverlayButton::ChatUp,
+                OverlayButton::ChatDown,
+                OverlayButton::ChatEnter,
+                OverlayButton::Close,
+            ],
+        }
+    }
+
+    fn hit_overlay_button(dp_w: f32, mode: MenuOverlayMode, dp: [f32; 2]) -> Option<OverlayButton> {
+        Self::buttons_for(mode)
+            .iter()
+            .copied()
+            .find(|&button| Self::button_rect(dp_w, button).contains(dp))
+    }
+
+    /// Translate a touch event while a menu, container, or chat screen is open.
     pub fn on_touch(
         &mut self,
         touch: Touch,
         screen_px: [u32; 2],
-        show_close: bool,
-        is_container: bool,
+        mode: MenuOverlayMode,
         carrying_item: bool,
         now: Instant,
     ) -> Vec<MenuTouchOutput> {
         let mut out = Vec::new();
+        if !mode.is_container() {
+            self.quick_move = false;
+        }
         if !touch.location.x.is_finite() || !touch.location.y.is_finite() {
             return out;
         }
@@ -2089,7 +2198,6 @@ impl MenuTouch {
             touch.location.x as f32 / density,
             touch.location.y as f32 / density,
         ];
-        let close = Self::close_rect(dp_w);
 
         match touch.phase {
             TouchPhase::Started => {
@@ -2099,15 +2207,18 @@ impl MenuTouch {
                 {
                     return out;
                 }
-                if show_close && close.contains(dp) {
+                if let Some(button) = Self::hit_overlay_button(dp_w, mode, dp) {
                     self.active = Some(MenuFinger {
                         id: touch.id,
-                        kind: MenuFingerKind::CloseButton { inside: true },
+                        kind: MenuFingerKind::OverlayButton {
+                            button,
+                            inside: true,
+                        },
                     });
                     return out;
                 }
 
-                if !is_container {
+                if !mode.is_container() {
                     self.active = Some(MenuFinger {
                         id: touch.id,
                         kind: MenuFingerKind::Normal {
@@ -2152,8 +2263,8 @@ impl MenuTouch {
                 }
                 let mut next_kind = None;
                 match &mut finger.kind {
-                    MenuFingerKind::CloseButton { inside } => {
-                        *inside = close.contains_padded(dp, 6.0);
+                    MenuFingerKind::OverlayButton { button, inside } => {
+                        *inside = Self::button_rect(dp_w, *button).contains_padded(dp, 6.0);
                     }
                     MenuFingerKind::Normal {
                         start_dp,
@@ -2230,9 +2341,31 @@ impl MenuTouch {
                 self.active = None;
                 let cancelled = touch.phase == TouchPhase::Cancelled;
                 match finger.kind {
-                    MenuFingerKind::CloseButton { inside } => {
-                        if !cancelled && (inside || close.contains_padded(dp, 6.0)) {
-                            out.push(MenuTouchOutput::Escape);
+                    MenuFingerKind::OverlayButton { button, inside } => {
+                        if !cancelled
+                            && (inside || Self::button_rect(dp_w, button).contains_padded(dp, 6.0))
+                        {
+                            match button {
+                                OverlayButton::Close => out.push(MenuTouchOutput::Escape),
+                                OverlayButton::QuickMove => {
+                                    if mode.is_container() {
+                                        self.quick_move = !self.quick_move;
+                                    }
+                                }
+                                OverlayButton::ChatSlash => out.push(MenuTouchOutput::ChatSlash),
+                                OverlayButton::ChatTab => {
+                                    out.push(MenuTouchOutput::ChatKey(KeyCode::Tab))
+                                }
+                                OverlayButton::ChatUp => {
+                                    out.push(MenuTouchOutput::ChatKey(KeyCode::ArrowUp))
+                                }
+                                OverlayButton::ChatDown => {
+                                    out.push(MenuTouchOutput::ChatKey(KeyCode::ArrowDown))
+                                }
+                                OverlayButton::ChatEnter => {
+                                    out.push(MenuTouchOutput::ChatKey(KeyCode::Enter))
+                                }
+                            }
                         }
                     }
                     MenuFingerKind::Normal { .. } => {
@@ -2294,8 +2427,9 @@ impl MenuTouch {
         out
     }
 
-    /// Cancel any in-progress menu touch, emitting a Left release if the button was held.
+    /// Cancel any in-progress menu touch, clearing Quick-Move and emitting a Left release if held.
     pub fn cancel(&mut self) -> Vec<MenuTouchOutput> {
+        self.quick_move = false;
         let mut out = Vec::new();
         if let Some(finger) = self.active.take()
             && matches!(
@@ -2311,23 +2445,39 @@ impl MenuTouch {
         out
     }
 
-    /// Draw the crisp top-right `[✕]` close pill when `show_close` is enabled.
-    pub fn draw_overlay(&self, atlas: &HudAtlas, batch: &mut HudBatch, show_close: bool) {
-        if !show_close {
+    /// Draw the top-right touch overlay pills for `mode` (pure vector icons, zero English text).
+    pub fn draw_overlay(&self, atlas: &HudAtlas, batch: &mut HudBatch, mode: MenuOverlayMode) {
+        let buttons = Self::buttons_for(mode);
+        if buttons.is_empty() {
             return;
         }
         let mut ui = Ui::new(atlas, batch, (0.0, 0.0));
-        let rect = Self::close_rect(ui.w);
-        let pressed = matches!(
-            self.active,
-            Some(MenuFinger {
-                kind: MenuFingerKind::CloseButton { inside: true },
-                ..
-            })
-        );
-        let (fill, border, ink) = button_colors(pressed, false);
-        draw_pill(&mut ui, rect, 10.0, fill, border);
-        draw_icon_close(&mut ui, rect.center(), 7.5, ink);
+        for &button in buttons {
+            let rect = Self::button_rect(ui.w, button);
+            let pressed = matches!(
+                self.active,
+                Some(MenuFinger {
+                    kind: MenuFingerKind::OverlayButton {
+                        button: active,
+                        inside: true,
+                    },
+                    ..
+                }) if active == button
+            );
+            let accent = button == OverlayButton::QuickMove && self.quick_move;
+            let (fill, border, ink) = button_colors(pressed, accent);
+            draw_pill(&mut ui, rect, 10.0, fill, border);
+            let c = rect.center();
+            match button {
+                OverlayButton::Close => draw_icon_close(&mut ui, c, 7.5, ink),
+                OverlayButton::QuickMove => draw_icon_quick_move(&mut ui, c, 8.5, ink),
+                OverlayButton::ChatSlash => draw_icon_slash(&mut ui, c, 8.0, ink),
+                OverlayButton::ChatTab => draw_icon_tab(&mut ui, c, 8.0, ink),
+                OverlayButton::ChatUp => draw_chevron_up(&mut ui, c, 7.0, ink),
+                OverlayButton::ChatDown => draw_chevron_down(&mut ui, c, 7.0, ink),
+                OverlayButton::ChatEnter => draw_icon_return(&mut ui, c, 8.0, ink),
+            }
+        }
         ui.finish();
     }
 }
@@ -2676,6 +2826,82 @@ fn draw_icon_close(ui: &mut Ui, c: [f32; 2], size: f32, col: u32) {
         [c[0] + size, c[1] - size],
         [c[0] - size, c[1] + size],
         2.6,
+        col,
+    );
+}
+
+/// Shift / Quick-Move upward arrow (`⇧`) drawn with pure geometry.
+fn draw_icon_quick_move(ui: &mut Ui, c: [f32; 2], size: f32, col: u32) {
+    // Broad upward triangle head.
+    fill_tri_dp(
+        ui,
+        [c[0], c[1] - size],
+        [c[0] + size * 0.92, c[1] + size * 0.05],
+        [c[0] - size * 0.92, c[1] + size * 0.05],
+        col,
+    );
+    // Solid shift stem below head.
+    let stem_w = size * 0.72;
+    let stem_h = size * 0.85;
+    ui.rounded(c[0] - stem_w * 0.5, c[1], stem_w, stem_h, 1.2, col);
+}
+
+/// Command prefix slash (`/`) drawn as a crisp tilted stroke.
+fn draw_icon_slash(ui: &mut Ui, c: [f32; 2], size: f32, col: u32) {
+    stroke_line_dp(
+        ui,
+        [c[0] - size * 0.45, c[1] + size * 0.85],
+        [c[0] + size * 0.45, c[1] - size * 0.85],
+        2.6,
+        col,
+    );
+}
+
+/// Tab-complete icon (`⇥`): horizontal arrow pointing into a vertical stop bar.
+fn draw_icon_tab(ui: &mut Ui, c: [f32; 2], size: f32, col: u32) {
+    let stop_x = c[0] + size * 0.72;
+    let arrow_tip_x = stop_x - 3.0;
+    stroke_line_dp(
+        ui,
+        [c[0] - size * 0.85, c[1]],
+        [arrow_tip_x - size * 0.35, c[1]],
+        2.4,
+        col,
+    );
+    draw_tri_dir(
+        ui,
+        [arrow_tip_x - size * 0.35, c[1]],
+        [1.0, 0.0],
+        size * 0.52,
+        col,
+    );
+    stroke_line_dp(
+        ui,
+        [stop_x, c[1] - size * 0.75],
+        [stop_x, c[1] + size * 0.75],
+        2.4,
+        col,
+    );
+}
+
+/// Send / Return arrow (`↵`): vertical drop on the right bending left into an arrowhead.
+fn draw_icon_return(ui: &mut Ui, c: [f32; 2], size: f32, col: u32) {
+    let right_x = c[0] + size * 0.68;
+    let top_y = c[1] - size * 0.65;
+    let mid_y = c[1] + size * 0.22;
+    stroke_line_dp(ui, [right_x, top_y], [right_x, mid_y], 2.4, col);
+    stroke_line_dp(
+        ui,
+        [right_x + 1.0, mid_y],
+        [c[0] - size * 0.35, mid_y],
+        2.4,
+        col,
+    );
+    draw_tri_dir(
+        ui,
+        [c[0] - size * 0.35, mid_y],
+        [-1.0, 0.0],
+        size * 0.52,
         col,
     );
 }
@@ -3168,8 +3394,7 @@ mod tests {
         let s = mt.on_touch(
             mk_touch(1, TouchPhase::Started, close_px),
             screen,
-            true,
-            false,
+            MenuOverlayMode::CloseOnly,
             false,
             t0,
         );
@@ -3177,8 +3402,7 @@ mod tests {
         let e = mt.on_touch(
             mk_touch(1, TouchPhase::Ended, close_px),
             screen,
-            true,
-            false,
+            MenuOverlayMode::CloseOnly,
             false,
             t0 + Duration::from_millis(40),
         );
@@ -3190,8 +3414,7 @@ mod tests {
         let out_start = mt.on_touch(
             mk_touch(2, TouchPhase::Started, p0),
             screen,
-            true,
-            false,
+            MenuOverlayMode::CloseOnly,
             false,
             t0,
         );
@@ -3208,8 +3431,7 @@ mod tests {
         let out_move = mt.on_touch(
             mk_touch(2, TouchPhase::Moved, p1),
             screen,
-            true,
-            false,
+            MenuOverlayMode::CloseOnly,
             false,
             t0 + Duration::from_millis(20),
         );
@@ -3223,8 +3445,7 @@ mod tests {
         let out_end = mt.on_touch(
             mk_touch(2, TouchPhase::Ended, p1),
             screen,
-            true,
-            false,
+            MenuOverlayMode::CloseOnly,
             false,
             t0 + Duration::from_millis(40),
         );
@@ -3244,8 +3465,7 @@ mod tests {
         let c_start = mt.on_touch(
             mk_touch(3, TouchPhase::Started, slot_px),
             screen,
-            true,
-            true,
+            MenuOverlayMode::Container,
             false,
             t0 + Duration::from_millis(100),
         );
@@ -3258,8 +3478,7 @@ mod tests {
         let c_tap = mt.on_touch(
             mk_touch(3, TouchPhase::Ended, slot_px),
             screen,
-            true,
-            true,
+            MenuOverlayMode::Container,
             false,
             t0 + Duration::from_millis(200),
         );
@@ -3282,8 +3501,7 @@ mod tests {
         mt.on_touch(
             mk_touch(4, TouchPhase::Started, slot_px),
             screen,
-            true,
-            true,
+            MenuOverlayMode::Container,
             false,
             t_hold,
         );
@@ -3306,8 +3524,7 @@ mod tests {
             mt.on_touch(
                 mk_touch(4, TouchPhase::Ended, slot_px),
                 screen,
-                true,
-                true,
+                MenuOverlayMode::Container,
                 false,
                 t_hold + Duration::from_millis(400),
             )
@@ -3320,16 +3537,14 @@ mod tests {
         mt.on_touch(
             mk_touch(5, TouchPhase::Started, [500.0, 400.0]),
             screen,
-            true,
-            true,
+            MenuOverlayMode::Container,
             false,
             t_scroll,
         );
         let scrolled = mt.on_touch(
             mk_touch(5, TouchPhase::Moved, [500.0, 440.0]),
             screen,
-            true,
-            true,
+            MenuOverlayMode::Container,
             false,
             t_scroll + Duration::from_millis(40),
         );
@@ -3365,12 +3580,18 @@ mod tests {
         }
 
         let mt = MenuTouch::new();
-        let mut batch = HudBatch::new(ctx.screen_px);
-        mt.draw_overlay(&atlas, &mut batch, true);
-        assert!(
-            !batch.vertices.is_empty(),
-            "close pill should emit geometry"
-        );
+        for mode in [
+            MenuOverlayMode::CloseOnly,
+            MenuOverlayMode::Container,
+            MenuOverlayMode::Chat,
+        ] {
+            let mut batch = HudBatch::new(ctx.screen_px);
+            mt.draw_overlay(&atlas, &mut batch, mode);
+            assert!(
+                !batch.vertices.is_empty(),
+                "menu overlay ({mode:?}) should emit geometry"
+            );
+        }
     }
 
     #[test]
@@ -3479,8 +3700,7 @@ mod tests {
         let start = mt.on_touch(
             mk_touch(1, TouchPhase::Started, [300.0, 200.0]),
             screen,
-            true,
-            true,
+            MenuOverlayMode::Container,
             true,
             t,
         );
@@ -3508,16 +3728,14 @@ mod tests {
         mt.on_touch(
             mk_touch(2, TouchPhase::Started, [400.0, 300.0]),
             screen,
-            false,
-            false,
+            MenuOverlayMode::None,
             false,
             t,
         );
         let vert = mt.on_touch(
             mk_touch(2, TouchPhase::Moved, [401.0, 340.0]),
             screen,
-            false,
-            false,
+            MenuOverlayMode::None,
             false,
             t + Duration::from_millis(20),
         );
@@ -3709,5 +3927,178 @@ mod tests {
             avg_alpha(&batch_dim),
             avg_alpha(&batch_full)
         );
+    }
+
+    #[test]
+    fn container_quick_move_toggles_without_leaking_clicks_and_resets_cleanly() {
+        let screen = [1280, 720];
+        let (dp_w, _, density) = dp_metrics(screen);
+        let qm_c = MenuTouch::quick_move_rect(dp_w).center();
+        let qm_px = [f64::from(qm_c[0] * density), f64::from(qm_c[1] * density)];
+        let mut mt = MenuTouch::new();
+        let t0 = Instant::now();
+
+        assert!(!mt.quick_move());
+
+        // Tap [⇧] -> toggles ON with zero synthetic mouse events.
+        assert!(
+            mt.on_touch(
+                mk_touch(1, TouchPhase::Started, qm_px),
+                screen,
+                MenuOverlayMode::Container,
+                false,
+                t0,
+            )
+            .is_empty()
+        );
+        assert!(
+            mt.on_touch(
+                mk_touch(1, TouchPhase::Ended, qm_px),
+                screen,
+                MenuOverlayMode::Container,
+                false,
+                t0 + Duration::from_millis(40),
+            )
+            .is_empty()
+        );
+        assert!(mt.quick_move());
+
+        // Dragging finger off [⇧] before release leaves quick_move unchanged.
+        assert!(
+            mt.on_touch(
+                mk_touch(2, TouchPhase::Started, qm_px),
+                screen,
+                MenuOverlayMode::Container,
+                false,
+                t0 + Duration::from_millis(80),
+            )
+            .is_empty()
+        );
+        assert!(
+            mt.on_touch(
+                mk_touch(2, TouchPhase::Moved, [100.0, 200.0]),
+                screen,
+                MenuOverlayMode::Container,
+                false,
+                t0 + Duration::from_millis(100),
+            )
+            .is_empty()
+        );
+        assert!(
+            mt.on_touch(
+                mk_touch(2, TouchPhase::Ended, [100.0, 200.0]),
+                screen,
+                MenuOverlayMode::Container,
+                false,
+                t0 + Duration::from_millis(120),
+            )
+            .is_empty()
+        );
+        assert!(mt.quick_move(), "slide-off must not toggle quick_move");
+
+        // Second clean tap toggles OFF.
+        assert!(
+            mt.on_touch(
+                mk_touch(3, TouchPhase::Started, qm_px),
+                screen,
+                MenuOverlayMode::Container,
+                false,
+                t0 + Duration::from_millis(160),
+            )
+            .is_empty()
+        );
+        assert!(
+            mt.on_touch(
+                mk_touch(3, TouchPhase::Ended, qm_px),
+                screen,
+                MenuOverlayMode::Container,
+                false,
+                t0 + Duration::from_millis(200),
+            )
+            .is_empty()
+        );
+        assert!(!mt.quick_move());
+
+        // cancel() automatically clears quick_move.
+        mt.set_quick_move(true);
+        assert!(mt.quick_move());
+        let _ = mt.cancel();
+        assert!(!mt.quick_move());
+
+        // Switching mode away from Container clears quick_move.
+        mt.set_quick_move(true);
+        let _ = mt.on_touch(
+            mk_touch(4, TouchPhase::Started, [300.0, 300.0]),
+            screen,
+            MenuOverlayMode::CloseOnly,
+            false,
+            t0 + Duration::from_millis(250),
+        );
+        assert!(!mt.quick_move());
+    }
+
+    #[test]
+    fn chat_helper_bar_emits_slash_keys_and_escape_without_click_leakage() {
+        let t0 = Instant::now();
+        for screen in [[1334, 750], [2532, 1170], [1280, 720]] {
+            let (dp_w, _, density) = dp_metrics(screen);
+            let mut mt = MenuTouch::new();
+            let cases = [
+                (OverlayButton::ChatSlash, MenuTouchOutput::ChatSlash),
+                (
+                    OverlayButton::ChatTab,
+                    MenuTouchOutput::ChatKey(KeyCode::Tab),
+                ),
+                (
+                    OverlayButton::ChatUp,
+                    MenuTouchOutput::ChatKey(KeyCode::ArrowUp),
+                ),
+                (
+                    OverlayButton::ChatDown,
+                    MenuTouchOutput::ChatKey(KeyCode::ArrowDown),
+                ),
+                (
+                    OverlayButton::ChatEnter,
+                    MenuTouchOutput::ChatKey(KeyCode::Enter),
+                ),
+                (OverlayButton::Close, MenuTouchOutput::Escape),
+            ];
+            let mut prev_right = f32::NEG_INFINITY;
+            for (idx, (button, expected)) in cases.into_iter().enumerate() {
+                let rect = MenuTouch::button_rect(dp_w, button);
+                assert!(
+                    rect.x >= 0.0 && rect.x + rect.w <= dp_w,
+                    "{screen:?} {button:?} out of bounds"
+                );
+                assert!(
+                    rect.x > prev_right,
+                    "{screen:?} {button:?} overlaps previous pill"
+                );
+                prev_right = rect.x + rect.w;
+
+                let c = rect.center();
+                let px = [f64::from(c[0] * density), f64::from(c[1] * density)];
+                let id = (idx + 1) as u64;
+                let down = mt.on_touch(
+                    mk_touch(id, TouchPhase::Started, px),
+                    screen,
+                    MenuOverlayMode::Chat,
+                    false,
+                    t0,
+                );
+                assert!(
+                    down.is_empty(),
+                    "{button:?} press must not leak mouse click"
+                );
+                let up = mt.on_touch(
+                    mk_touch(id, TouchPhase::Ended, px),
+                    screen,
+                    MenuOverlayMode::Chat,
+                    false,
+                    t0 + Duration::from_millis(30),
+                );
+                assert_eq!(up, vec![expected], "{screen:?} {button:?}");
+            }
+        }
     }
 }

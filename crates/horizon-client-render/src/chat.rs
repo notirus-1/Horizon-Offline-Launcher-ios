@@ -844,16 +844,28 @@ impl Chat {
     /// Draws [`Chat::layout`] into the HUD batch, and with the chat screen
     /// open the restricted prompt above the lines.
     pub fn draw(&self, batch: &mut HudBatch, atlas: &HudAtlas, ticks: f32, focused: bool) {
-        let draws = self.layout(batch.height as i32, ticks, focused);
+        self.draw_with_height(batch, atlas, batch.height as i32, ticks, focused);
+    }
+    /// Draws [`Chat::layout`] using an explicit viewport `height` in GUI pixels
+    /// (allowing iOS to anchor open chat above the on-screen keyboard).
+    pub fn draw_with_height(
+        &self,
+        batch: &mut HudBatch,
+        atlas: &HudAtlas,
+        height: i32,
+        ticks: f32,
+        focused: bool,
+    ) {
+        let draws = self.layout(height, ticks, focused);
         hud_layout::paint(batch, atlas, &draws);
         let restricted = focused && self.abilities.any_restriction();
         if restricted {
-            let prompt = self.restricted_prompt(&atlas.font, batch.height as i32);
+            let prompt = self.restricted_prompt(&atlas.font, height);
             hud_layout::paint(batch, atlas, &prompt);
         }
         if focused && self.search_prompt {
             let row = if restricted { 2 } else { 1 };
-            let prompt = self.search_prompt(&atlas.font, batch.height as i32, row);
+            let prompt = self.search_prompt(&atlas.font, height, row);
             hud_layout::paint(batch, atlas, &prompt);
         }
     }
