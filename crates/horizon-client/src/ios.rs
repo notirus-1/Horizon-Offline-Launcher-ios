@@ -8,9 +8,8 @@
 //!
 //! ```text
 //! Documents/                         shown by the Files app (UIFileSharingEnabled)
-//!   Horizon/                         the game folder, the working directory
-//!     horizon-client/26.3/           the prepared resources: the player copies them here
-//!     saves/  options.txt  ...       as on a desktop
+//!   horizon-client/26.3/             the prepared resources: the player copies them here
+//!   saves/  options.txt  ...         as on a desktop
 //! Library/Application Support/horizon/   logs and crash reports (`logging::game_home`)
 //! ```
 //!
@@ -18,12 +17,9 @@
 //! [`enter_sandbox`].
 use std::path::{Path, PathBuf};
 
-/// The game folder's name below `Documents/`.
-pub const GAME_FOLDER: &str = "Horizon";
-
 /// The render distance a first start on a phone uses: the desktop's 12 chunks keep a phone's
 /// memory (iOS ends an app that holds more than about 2 to 3 GB) and its GPU busy.
-pub const DEFAULT_RENDER_DISTANCE: u32 = 6;
+pub const DEFAULT_RENDER_DISTANCE: i32 = 6;
 
 /// The app's container (`NSHomeDirectory()`); iOS sets `HOME` to it.
 fn container() -> Option<PathBuf> {
@@ -39,7 +35,7 @@ pub fn documents_in(container: &Path) -> PathBuf {
 
 /// The game folder of a container.
 pub fn game_dir_in(container: &Path) -> PathBuf {
-    documents_in(container).join(GAME_FOLDER)
+    documents_in(container)
 }
 
 /// The game folder of this app.
@@ -61,6 +57,22 @@ pub fn enter_sandbox() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// Applies iOS fullscreen landscape presentation preferences to window attributes.
+pub fn configure_window(
+    attributes: winit::window::WindowAttributes,
+) -> winit::window::WindowAttributes {
+    #[cfg(target_os = "ios")]
+    let attributes = {
+        use winit::platform::ios::{ScreenEdge, ValidOrientations, WindowAttributesExtIOS};
+        attributes
+            .with_valid_orientations(ValidOrientations::Landscape)
+            .with_prefers_status_bar_hidden(true)
+            .with_prefers_home_indicator_hidden(true)
+            .with_preferred_screen_edges_deferring_system_gestures(ScreenEdge::ALL)
+    };
+    attributes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -70,7 +82,7 @@ mod tests {
         let dir = game_dir_in(Path::new("/var/mobile/Containers/Data/Application/ABC"));
         assert_eq!(
             dir,
-            Path::new("/var/mobile/Containers/Data/Application/ABC/Documents/Horizon")
+            Path::new("/var/mobile/Containers/Data/Application/ABC/Documents")
         );
     }
 

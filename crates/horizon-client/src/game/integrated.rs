@@ -52,6 +52,8 @@ struct Flags {
     /// `Minecraft.pause`: a single-player pause screen is open.
     paused: AtomicBool,
     stop: AtomicBool,
+    /// Flushed save requested on app suspend (iOS may kill a suspended app without `exiting`).
+    suspend_save: AtomicBool,
     failure: Mutex<Option<String>>,
     /// `IntegratedServer.getPort`: the port it is open to the LAN on, 0
     /// while it is not.
@@ -151,6 +153,19 @@ impl Integrated {
     pub fn set_paused(&self, paused: bool) {
         let split = !self.flags.split_players.lock().unwrap().is_empty();
         self.flags.paused.store(paused && !split, Ordering::Relaxed);
+    }
+    /// Pause the server thread and request a flushed world save on app suspend,
+    /// waiting briefly for the flush to finish before iOS freezes the process.
+    pub fn flush_save_for_suspend(&self) {
+        self.set_paused(true);
+        self.flags.suspend_save.store(true, Ordering::SeqCst);
+        let deadline = Instant::now() + Duration::from_millis(600);
+        while self.flags.suspend_save.load(Ordering::SeqCst)
+            && !self.stopped()
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
     /// Whether splitscreen players are joined: while any is, the game runs even behind a
     /// pause menu, so no window may stop ticking for one (`set_paused`, `pauses_game`).
@@ -708,7 +723,12 @@ impl Game<'_> {
                 continue;
             }
             let paused = flags.paused.load(Ordering::Relaxed);
-            if paused && !was_paused {
+            if flags.suspend_save.load(Ordering::SeqCst) {
+                log::info!("Flushing world save for suspend...");
+                let saved = self.save_game_with(true);
+                flags.suspend_save.store(false, Ordering::SeqCst);
+                saved?;
+            } else if paused && !was_paused {
                 // IntegratedServer.tickServer: the tick the game pauses saves
                 // everything (saveEverything, without flushing), as an
                 // autosave does.

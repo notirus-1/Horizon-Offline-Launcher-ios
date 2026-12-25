@@ -184,10 +184,10 @@ impl Game<'_> {
         };
         let scale = HudBatch::new(size).scale;
         let was_grabbed = self.captured;
-        if self.options.offscreen && !self.split_window {
+        if (self.options.offscreen && !self.split_window) || cfg!(target_os = "ios") {
             // A genuinely hidden `--offscreen` run leaves the system pointer where
             // the person at the computer has it. Its grab is internal (an
-            // agent turns the view with `mouse-move`).
+            // agent turns the view with `mouse-move`). iOS has no cursor grab.
             if capture {
                 self.mouse.set_ignore_first_move();
             }
@@ -253,7 +253,7 @@ impl Game<'_> {
         ) {
             self.cursor = pos;
         }
-        if !self.options.offscreen || self.split_window {
+        if (!self.options.offscreen || self.split_window) && !cfg!(target_os = "ios") {
             window.set_cursor_visible(!self.captured);
         }
     }

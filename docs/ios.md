@@ -1,0 +1,228 @@
+# Horizon on iOS
+
+Horizon's game client (`horizon-client`) builds natively for iOS (iPhone and iPad, iOS 15.0+) using
+Metal (`wgpu`), `winit`, and a native Pocket Edition-style touch interface.
+
+The desktop launcher (`launcher/`) is not ported to iOS because iOS apps cannot spawn
+subprocesses, run a JVM, or download and execute code. Instead, you prepare Minecraft 26.3's
+resources once on a desktop computer and copy them into Horizon's Files folder on your device.
+
+## 1. Prepare `horizon-client/26.3` on desktop
+
+**No Mojang files are ever bundled inside `Horizon-iOS.ipa`.** Horizon stays clean-room and never
+ships Minecraft jars, textures, sounds, or generated vanilla data (`tools/check_public_tree.py`
+enforces this). In addition, `horizon-prepare` relies on Java 25 to run vanilla's data generators
+and Horizon's exporters, which cannot run on iOS.
+
+Prepare the `horizon-client/26.3` resource folder on macOS, Windows, or Linux using either option:
+
+### Option A: Horizon Offline Launcher (easiest)
+
+1. Open **Horizon Offline Launcher** on your desktop computer.
+2. Select your Minecraft **26.3** installation (or pick the pinned 26.3 client jar via **Choose
+   jar…** on the Home screen).
+3. Prepare the 26.3 resources (including sounds).
+4. Locate the prepared `horizon-client/26.3` folder inside the launcher's data directory under
+   `versions/<version>/.local/horizon-client/26.3`:
+   - **macOS:** `~/Library/Application Support/horizon-launcher/versions/<version>/.local/horizon-client/26.3`
+   - **Windows:** `%APPDATA%\horizon-launcher\versions\<version>\.local\horizon-client\26.3`
+   - **Linux:** `~/.local/share/horizon-launcher/versions/<version>/.local/horizon-client/26.3`
+
+### Option B: `horizon-prepare` CLI (from a repository checkout)
+
+With Minecraft 26.3 installed on your desktop and JDK 25 available:
+
+```sh
+cargo run --release -p horizon-prepare -- --prepare --complete
+```
+
+Use `--minecraft-dir PATH`, `--prism-dir PATH`, or `--client-jar` / `--libraries-dir` /
+`--assets-dir` / `--version-json` if your Minecraft copy is not in the default launcher folder.
+`--complete` also copies the ~380 MB of vanilla sounds and runs `--check` to verify nothing is
+missing. The prepared folder is written to `.local/horizon-client/26.3/` (or the path passed to
+`--output`).
+
+## 2. Build and install
+
+Building requires macOS with Xcode (iOS SDK + Simulator) and the Rust iOS targets:
+
+```sh
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+```
+
+### iOS Simulator
+
+Boot an iPhone or iPad simulator in Simulator.app (or via `xcrun simctl boot`), then build,
+install, and launch in one command:
+
+```sh
+tools/ios/build.sh sim --install
+```
+
+This compiles `horizon-client` for `aarch64-apple-ios-sim` with `--profile fast`, assembles and
+ad-hoc signs `target/ios/Horizon.app`, installs it on the booted simulator, and launches
+`dev.horizon.client`.
+
+To copy your prepared resources into the simulator's `Documents/` folder:
+
+```sh
+CONTAINER=$(xcrun simctl get_app_container booted dev.horizon.client data)
+mkdir -p "$CONTAINER/Documents/horizon-client"
+cp -R .local/horizon-client/26.3 "$CONTAINER/Documents/horizon-client/26.3"
+```
+
+### Physical iPhone or iPad (`.ipa` sideloading or Xcode)
+
+Build an `.ipa` (defaults to `--profile fast`; pass `--profile release` for an optimized,
+thin-LTO build):
+
+```sh
+tools/ios/build.sh ipa --profile release
+```
+
+This creates `target/ios/Horizon.app` and `target/ios/Horizon-iOS.ipa` (with `Payload/Horizon.app`
+at the archive root and no Mojang data inside). By default, `Horizon.app` is ad-hoc signed, ready
+to be re-signed and installed by sideloading tools:
+
+- **AltStore / SideStore:** import `Horizon-iOS.ipa` on your device or via AltServer.
+- **Sideloadly:** drag `Horizon-iOS.ipa` onto Sideloadly, sign with your Apple ID, and install.
+- **TrollStore** (supported iOS versions): install `Horizon-iOS.ipa` directly with permanent
+  signing and entitlements preserved.
+- **Apple Developer account / Xcode:** set `IOS_SIGN_IDENTITY` to sign with your certificate and
+  embed `ios/Entitlements.plist` (including the Increased Memory Limit entitlement):
+
+  ```sh
+  IOS_SIGN_IDENTITY="Apple Development: Your Name (TEAMID)" \
+    tools/ios/build.sh ipa --profile release
+  ```
+
+  To build only the unpacked `.app` bundle (for Xcode **Window → Devices and Simulators** or
+  `xcrun devicectl`), run `tools/ios/build.sh device --profile release`.
+
+`tools/ios/build.sh` also accepts `--profile dev` (debug build), `--out DIR` (or `OUT_DIR`), and
+`VERSION=X.Y.Z` to override the bundle version read from `crates/horizon-client/Cargo.toml`.
+
+## 3. Copy `horizon-client/26.3` onto your device
+
+Horizon enables `UIFileSharingEnabled` and `LSSupportsOpeningDocumentsInPlace`, exposing its
+`Documents/` folder directly in the iOS **Files** app as **`Files > On My iPhone > Horizon`**
+(or **`On My iPad > Horizon`**).
+
+1. Launch **Horizon** once so iOS registers its Files folder. If resources are not present yet,
+   Horizon shows a notice pointing to `Files > On My iPhone > Horizon`.
+2. Copy the `horizon-client` folder containing `26.3/` into **`Files > On My iPhone > Horizon`**:
+   - **Finder (macOS) / Apple Devices (Windows):** connect your device over USB, select it in
+     Finder, open the **Files** tab, expand **Horizon**, and drag `horizon-client` (with `26.3/`
+     inside) into it.
+   - **Files app (AirDrop / iCloud Drive / external drive):** transfer `horizon-client` (or a zip
+     archive of it) to your device and move or extract it into **On My iPhone → Horizon**.
+
+The resulting layout inside the app's sandbox is:
+
+```text
+Files > On My iPhone > Horizon/
+  horizon-client/
+    26.3/          # prepared resources copied from desktop
+  saves/           # worlds (created by Horizon)
+  options.txt      # settings (created by Horizon)
+```
+
+Logs and crash reports are written to `Library/Application Support/horizon/` inside the app
+container.
+
+## 4. Native Pocket Edition touch controls
+
+Horizon ships with a built-in Pocket Edition-style touch HUD (enabled automatically on iOS; on
+desktop you can test it with `HORIZON_TOUCH=1`). All gameplay controls are vector icons and
+respect iPhone safe-area insets in landscape orientation.
+
+### Top bar
+
+Centered translucent pills along the top edge:
+
+- **Chat** — opens chat.
+- **Camera Perspective** — cycles first-person / third-person camera views.
+- **Control Style Switcher** — toggles between **Modern Joystick** (default) and **Classic
+  5-Button D-Pad**; your choice is saved automatically.
+- **Pause** — opens the pause menu.
+
+### Movement styles
+
+- **Modern Joystick (default):** touch anywhere in the bottom-left movement zone for a floating
+  360° analog thumbstick. Pushing forward past the outer ring (≥ 90%) triggers sprint; a compact
+  **Sprint** toggle pill sits above the stick.
+- **Classic 5-Button D-Pad:** translucent cross (`▲` Forward, `▼` Back, `◀` Left, `▶` Right, and
+  center `[◇]`).
+  - While holding **`▲` (Forward)**, top-left **`↖`** and top-right **`↗`** diagonal buttons
+    appear so you can slide smoothly into diagonal forward-strafe with one thumb.
+  - **Double-tap center `[◇]`** to toggle Sneak.
+
+### Camera and world interaction (both styles)
+
+- **Free-look drag:** swipe anywhere in the open viewport to turn the camera 1:1.
+- **Quick tap:** contextual world action — tap a block or air to place/use, tap a hostile or
+  attackable entity to attack, or tap an interactable entity to interact.
+- **Hold to mine / use + pan-while-mining:** hold stationary on the open viewport to mine (an
+  expanding Pocket Edition circle appears under your finger and grows with mining progress) or
+  hold-use a consumable/chargeable item. Once latched, drag the same finger to keep aiming while
+  mining or using.
+- **Modern action cluster (Joystick mode):** bottom-right arc with dedicated **Attack / Mine**,
+  **Place / Use** (both support dragging the finger while held to pan the camera), **Jump**,
+  **Sneak** toggle, plus contextual **Swap Offhand** and **Dismount** (while riding) pills.
+
+### Jumping and flying
+
+- Tap or hold **Jump** to jump.
+- When flight is permitted (Creative, Spectator, or fly-enabled modes), **double-tap Jump** to
+  toggle flying.
+- While flying, the jump cluster switches to vertical **Fly Up (`▲`)** and **Fly Down (`▼`)**
+  buttons with slide-between support. Descending while flying is kept separate from Sneak so
+  touching down does not leave you crouched.
+
+### Hotbar and inventory
+
+- **Tap** any of the 9 hotbar slots to select it.
+- **Hold** a hotbar slot stationary to fill a green progress bar across the slot and **drop the
+  selected stack**.
+- Tap the **`[•••]`** button beside slot 9 to open your inventory.
+
+### Menus and containers
+
+- Tap buttons directly; drag vertically to scroll lists.
+- In container and inventory screens:
+  - **Quick tap** a slot to pick up or place a stack (left-click).
+  - **Hold stationary** on a slot (when not carrying an item) to **split half a stack**
+    (right-click).
+  - Drag to scroll scrollable screens.
+- Tap the top-right **`[✕]`** button to close the current menu or container (`Esc`).
+
+## 5. Known limitations and troubleshooting
+
+- **Jetsam memory limit and Increased Memory Limit entitlement:** iOS terminates apps (Jetsam)
+  that exceed roughly 1.5–3 GB of memory, depending on device RAM. `ios/Entitlements.plist`
+  requests `com.apple.developer.kernel.increased-memory-limit`, which raises the ceiling when
+  signed with a provisioning profile that allows it (paid Apple Developer account via Xcode, or
+  TrollStore). Free Apple ID sideloading tools usually cannot grant this entitlement, so devices
+  with less RAM will hit Jetsam sooner.
+- **Render distance defaults to 6:** on first launch on iOS, Horizon defaults to a render distance
+  of **6 chunks** (desktop defaults to 12) to stay within mobile RAM and GPU budgets. If iOS
+  closes Horizon while exploring or generating new chunks, lower render distance in **Options →
+  Video Settings**.
+- **Background save on app switch:** iOS suspends background apps without warning and forbids
+  submitting GPU work while backgrounded. On suspend, Horizon pauses Metal frame submissions and
+  flushes the active singleplayer world save to disk; on resume, it resumes rendering (with `wgpu`
+  reconfiguring or recreating the swapchain if it was lost). Still, pause and let saving finish
+  before force-closing the app.
+- **Resources missing screen on launch:** double-check that the path is exactly
+  `Files > On My iPhone > Horizon > horizon-client > 26.3` (not nested inside an extra `Horizon/`
+  or `26.3/` folder, and not inside a hidden `.local/` dot-folder, which the Files app hides).
+  Verify your desktop copy with `horizon-prepare --check` before transferring.
+- **Feature scope on iOS:** `tools/ios/build.sh` builds with `--no-default-features --features
+  audio,friends` (Metal renderer, audio, and Play with Friends enabled; desktop-only features
+  such as `discord`, `heartbeat`, `controllers`, native mods, and WASM JIT mod execution are
+  excluded).
+- **Display and orientation:** `ios/Info.plist` locks Horizon to landscape (`LandscapeLeft` /
+  `LandscapeRight`), enables full native Retina resolution via `UILaunchScreen`, hides the status
+  bar, and enables 120 Hz ProMotion via `CADisableMinimumFrameDurationOnPhone`.
+- **Allocator troubleshooting (developers):** if you investigate memory or stability issues on a
+  device, rebuild with `--features audio,friends,system-allocator` to bypass `mimalloc`.

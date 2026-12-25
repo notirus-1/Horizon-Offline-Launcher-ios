@@ -29,6 +29,9 @@ impl Game<'_> {
     /// The guide shows while the pad plays: not over a menu, a prompt, the debug screen or a sleeping
     /// or missing player, not once the mouse or keyboard took over, and not when the setting is off.
     fn pad_guide_shows(&self) -> bool {
+        if cfg!(target_os = "ios") || self.touch.visible() {
+            return false;
+        }
         let settings = &self.settings.controller;
         settings.enabled
             && settings.guide_detail != GuideDetail::Off
@@ -95,6 +98,9 @@ impl Game<'_> {
     /// An inventory's rows while the pad drives it, under the gameplay rows' setting. `from` is the
     /// batch's first vertex of the screen.
     pub(in crate::game) fn draw_pad_menu_guide(&mut self, batch: &mut HudBatch, from: usize) {
+        if cfg!(target_os = "ios") || self.touch.visible() {
+            return;
+        }
         let settings = &self.settings.controller;
         if !settings.enabled
             || settings.guide_detail == GuideDetail::Off
@@ -325,7 +331,10 @@ impl Game<'_> {
 
     /// `Minecraft.hitResult` with what the buttons do to it, the block hit the held items may act
     /// on, and whether Pick Block would do anything.
-    fn pad_guide_target(&mut self, spectator: bool) -> (Target, Option<super::super::Hit>, bool) {
+    pub(in crate::game) fn pad_guide_target(
+        &mut self,
+        spectator: bool,
+    ) -> (Target, Option<super::super::Hit>, bool) {
         let attack = self.pick_entity_hit();
         let object = self
             .remote_object_hit(false)

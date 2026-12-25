@@ -23,7 +23,7 @@ impl Game<'_> {
     }
     pub(super) fn sync_toggle(&mut self, slot: usize) {
         let key = [KeyCode::ShiftLeft, KeyCode::ControlLeft][slot];
-        if self.toggles.is_down(slot) {
+        if self.toggles.is_down(slot) || (slot == SNEAK && self.touch_fly_descend) {
             self.keys.insert(key);
         } else {
             self.keys.remove(&key);
@@ -72,7 +72,8 @@ impl Game<'_> {
             };
             // A controller's stick click acts as the key without setting the modifier: it is held
             // while the pad holds it (or its release waits for a tick), not when the keyboard says.
-            let pad = self.pad.holds_action(&self.settings.controller, mapping);
+            let pad = self.pad.holds_action(&self.settings.controller, mapping)
+                || (slot == SNEAK && self.touch_fly_descend);
             if !held && !pad {
                 self.toggles.0[slot].set_down(false, needs_toggle);
                 self.sync_toggle(slot);

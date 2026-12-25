@@ -4,7 +4,7 @@
 //! crash report: nothing went wrong in the game.
 use super::*;
 use horizon_client::no_resources::{Action, DOWNLOAD_URL, NoResources};
-use winit::event::MouseButton;
+use winit::event::{MouseButton, TouchPhase};
 
 struct Missing {
     window: Option<Arc<Window>>,
@@ -14,6 +14,7 @@ struct Missing {
     /// The pointer in physical pixels.
     pointer: (f64, f64),
     api: horizon_client::graphics::GraphicsApi,
+    suspended: bool,
     error: Option<Box<dyn std::error::Error>>,
 }
 
@@ -29,6 +30,7 @@ pub(super) fn show(looked_in: &std::path::Path, settings: &Settings) -> Result<(
         screen: NoResources::new(looked_in),
         pointer: (0.0, 0.0),
         api: settings.horizon.api,
+        suspended: false,
         error: None,
     };
     horizon_client::hud::GUI_SCALE.store(settings.gui_scale, Ordering::Relaxed);
@@ -60,6 +62,9 @@ impl Missing {
     }
 
     fn draw(&mut self) {
+        if self.suspended {
+            return;
+        }
         let mut batch = HudBatch::new(self.size());
         self.with_ui(&mut batch, |ui| self.screen.draw(ui));
         let Some(renderer) = &mut self.renderer else {
@@ -90,13 +95,19 @@ impl Missing {
 
 impl ApplicationHandler for Missing {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
+        if let Some(window) = &self.window {
+            if self.suspended {
+                self.suspended = false;
+                window.request_redraw();
+            }
             return;
         }
-        let attributes = horizon_client::window::with_horizon_icon(
-            Window::default_attributes().with_title("Horizon"),
-        )
-        .with_inner_size(winit::dpi::LogicalSize::new(1040.0, 700.0));
+        let attributes = horizon_client::ios::configure_window(
+            horizon_client::window::with_horizon_icon(
+                Window::default_attributes().with_title("Horizon"),
+            )
+            .with_inner_size(winit::dpi::LogicalSize::new(1040.0, 700.0)),
+        );
         let made = event_loop
             .create_window(attributes)
             .map_err(Into::into)
@@ -125,6 +136,16 @@ impl ApplicationHandler for Missing {
         }
     }
 
+    fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+        self.suspended = true;
+        event_loop.set_control_flow(ControlFlow::Wait);
+    }
+
+    fn memory_warning(&mut self, _event_loop: &ActiveEventLoop) {
+        log::warn!("Horizon: received memory warning");
+        horizon_threads::release_free_memory();
+    }
+
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let Some(window) = self.window.clone().filter(|w| w.id() == id) else {
             return;
@@ -135,18 +156,35 @@ impl ApplicationHandler for Missing {
                 if let Some(r) = &mut self.renderer {
                     r.resize(size.width, size.height);
                 }
-                window.request_redraw();
+                if !self.suspended {
+                    window.request_redraw();
+                }
             }
             WindowEvent::RedrawRequested => self.draw(),
             WindowEvent::CursorMoved { position, .. } => {
                 self.pointer = (position.x, position.y);
-                window.request_redraw();
+                if !self.suspended {
+                    window.request_redraw();
+                }
             }
             WindowEvent::MouseInput {
                 state: ElementState::Released,
                 button: MouseButton::Left,
                 ..
             } => self.click(event_loop),
+            WindowEvent::Touch(touch) => match touch.phase {
+                TouchPhase::Started | TouchPhase::Moved => {
+                    self.pointer = (touch.location.x, touch.location.y);
+                    if !self.suspended {
+                        window.request_redraw();
+                    }
+                }
+                TouchPhase::Ended => {
+                    self.pointer = (touch.location.x, touch.location.y);
+                    self.click(event_loop);
+                }
+                TouchPhase::Cancelled => {}
+            },
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed
                     && event.physical_key == PhysicalKey::Code(KeyCode::Escape) =>
@@ -160,6 +198,10 @@ impl ApplicationHandler for Missing {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if horizon_threads::stop_requests() > 0 {
             event_loop.exit();
+            return;
+        }
+        if self.suspended {
+            event_loop.set_control_flow(ControlFlow::Wait);
             return;
         }
         // Wake now and then for Ctrl+C in the console; redraws come with events.

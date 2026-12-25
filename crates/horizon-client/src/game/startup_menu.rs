@@ -54,6 +54,10 @@ pub(super) struct StartupMenu {
     /// Browse mods' worker (`mod_browser`).
     mod_jobs: super::mod_browser::Jobs,
     pub perf: horizon_client::telemetry::Session,
+    /// Whether the startup window currently allows OS software keyboard / IME input.
+    ime_allowed: bool,
+    /// Touch-to-mouse/scroll adapter while the startup menu is active.
+    pub(super) menu_touch: horizon_client::touch::MenuTouch,
 }
 
 impl StartupMenu {
@@ -115,7 +119,20 @@ impl StartupMenu {
         }
     }
 
+    pub(super) fn text_field_focused(&mut self) -> bool {
+        if self.pending.is_some() || self.win.is_some() {
+            return false;
+        }
+        if self.options_open {
+            return self.options.typing();
+        }
+        self.title
+            .as_mut()
+            .is_some_and(|t| t.has_caret_field() || t.focused_field().is_some())
+    }
+
     pub(super) fn handoff(&mut self, game: &mut Game<'_>) {
+        let _ = self.menu_touch.cancel();
         game.title = self
             .title
             .take()
@@ -129,6 +146,7 @@ impl StartupMenu {
         game.perf = std::mem::take(&mut self.perf);
         game.narrator_toast = self.narrator_toast.take();
         game.narration = std::mem::take(&mut self.narration);
+        game.ime_allowed = self.ime_allowed;
         // Preserve an existing resource-error screen opened by start_game.
         if self.options_open {
             let resource_error = game.ui.options.resource_error.take();
@@ -1036,6 +1054,7 @@ impl Loading {
                 }
             }
             WindowEvent::Focused(false) => {
+                let _ = self.menu.menu_touch.cancel();
                 self.menu.modifiers = ModifiersState::empty();
                 self.menu.physical_keys.clear();
                 self.menu.dragging = false;
@@ -1055,6 +1074,20 @@ impl Loading {
                 }
             }
             _ if self.gui.is_none() || self.menu.pending.is_some() => {}
+            WindowEvent::Touch(touch) => {
+                let outputs = self.menu.menu_touch.on_touch(
+                    touch,
+                    self.menu_size(),
+                    false,
+                    false,
+                    false,
+                    Instant::now(),
+                );
+                self.dispatch_menu_touch_outputs(event_loop, outputs)?;
+            }
+            WindowEvent::Ime(winit::event::Ime::Commit(text)) => {
+                self.menu_unidentified_text(event_loop, &text);
+            }
             WindowEvent::KeyboardInput { event, .. } if self.menu.win.is_some() => {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     let pressed = event.state == ElementState::Pressed;
@@ -1172,7 +1205,11 @@ impl Loading {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                if event.physical_key == PhysicalKey::Code(KeyCode::F11) {
+                if matches!(event.physical_key, PhysicalKey::Unidentified(_)) {
+                    if let Some(text) = event.text.as_deref() {
+                        self.menu_unidentified_text(event_loop, text);
+                    }
+                } else if event.physical_key == PhysicalKey::Code(KeyCode::F11) {
                     self.settings.fullscreen = !self.settings.fullscreen;
                     self.apply_menu_settings();
                     self.save_menu_settings();
@@ -1200,6 +1237,132 @@ impl Loading {
                 }
             }
             _ => {}
+        }
+        self.sync_menu_ime();
+        Ok(())
+    }
+
+    pub(super) fn sync_menu_ime(&mut self) {
+        let want = self.gui.is_some() && self.menu.text_field_focused();
+        if want != self.menu.ime_allowed
+            && let Some(window) = &self.window
+        {
+            window.set_ime_allowed(want);
+            self.menu.ime_allowed = want;
+        }
+    }
+
+    fn menu_unidentified_text(&mut self, event_loop: &dyn EventLoopCtl, text: &str) {
+        let enter = text.contains('\n') || text.contains('\r');
+        let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+        if self.menu.options_open {
+            let events = {
+                let Some(gui) = &self.gui else {
+                    return;
+                };
+                if !clean.is_empty() {
+                    self.menu.options.type_text(&gui.atlas, &clean);
+                }
+                if enter {
+                    Some(self.menu.options.key(
+                        &mut self.settings,
+                        &gui.atlas,
+                        KeyCode::Enter,
+                        None,
+                    ))
+                } else {
+                    None
+                }
+            };
+            if let Some(events) = events {
+                self.menu_option_events(events);
+            }
+        } else {
+            let size = self.menu_size();
+            let action = if let Some(title) = &mut self.menu.title {
+                if !clean.is_empty() {
+                    let cleared = !title.has_caret_field()
+                        && title
+                            .focused_field()
+                            .is_some_and(|(id, value, _)| self.menu.selection.take(id, value));
+                    if cleared {
+                        title.search_changed();
+                    }
+                    title.type_text(&clean);
+                }
+                if enter {
+                    let batch = HudBatch::new(size);
+                    title.confirm_key_size((batch.width, batch.height)).0
+                } else {
+                    Action::None
+                }
+            } else {
+                Action::None
+            };
+            self.menu_action(event_loop, action);
+        }
+    }
+
+    fn dispatch_menu_touch_outputs(
+        &mut self,
+        event_loop: &dyn EventLoopCtl,
+        outputs: Vec<horizon_client::touch::MenuTouchOutput>,
+    ) -> Result<()> {
+        use horizon_client::touch::MenuTouchOutput;
+        use winit::event::{DeviceId, TouchPhase};
+        for out in outputs {
+            match out {
+                MenuTouchOutput::CursorMoved(position) => {
+                    self.menu_event(
+                        event_loop,
+                        WindowEvent::CursorMoved {
+                            device_id: DeviceId::dummy(),
+                            position,
+                        },
+                    )?;
+                }
+                MenuTouchOutput::MouseInput { button, state } => {
+                    self.menu_event(
+                        event_loop,
+                        WindowEvent::MouseInput {
+                            device_id: DeviceId::dummy(),
+                            state,
+                            button,
+                        },
+                    )?;
+                }
+                MenuTouchOutput::ScrollPixels { dx, dy } => {
+                    self.menu_event(
+                        event_loop,
+                        WindowEvent::MouseWheel {
+                            device_id: DeviceId::dummy(),
+                            delta: MouseScrollDelta::PixelDelta(winit::dpi::PhysicalPosition::new(
+                                dx, dy,
+                            )),
+                            phase: TouchPhase::Moved,
+                        },
+                    )?;
+                }
+                MenuTouchOutput::Escape => {
+                    if self.menu.win.is_some() {
+                        self.menu.win = None;
+                    } else if self.menu.options_open {
+                        let events = self.gui.as_ref().map(|gui| {
+                            self.menu.options.key(
+                                &mut self.settings,
+                                &gui.atlas,
+                                KeyCode::Escape,
+                                None,
+                            )
+                        });
+                        if let Some(events) = events {
+                            self.menu_option_events(events);
+                        }
+                    } else if let Some(title) = &mut self.menu.title {
+                        title.escape();
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -1364,6 +1527,7 @@ mod tests {
             ui_at: None,
             title_drawn: false,
             menu: StartupMenu::default(),
+            suspended: false,
             error: None,
         }
     }

@@ -1,24 +1,93 @@
 name: iOS check
+
 on:
   workflow_dispatch:
   push:
     branches: [ios-port]
+  pull_request:
+    branches: [ios-port, main]
+    paths:
+      - 'ios/**'
+      - 'tools/ios/**'
+      - '.github/workflows/ios-check.yaml'
+      - 'crates/horizon-client*/**'
+      - 'crates/horizon-hdr/**'
+      - 'crates/horizon-threads/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-check-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  HORIZON_TELEMETRY_URL: "off"
+
 jobs:
   ios-check:
     runs-on: macos-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
       - name: Add iOS targets
         run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ios-check
       - name: cargo check (device)
-        shell: bash
         run: |
-          set -o pipefail
+          set -euo pipefail
           cargo check -p horizon-client --target aarch64-apple-ios \
-            --no-default-features --features audio 2>&1 | tee ios-check.log
-      - name: Upload log
+            --no-default-features --features audio,friends 2>&1 | tee ios-check-device.log
+      - name: cargo check (simulator)
+        run: |
+          set -euo pipefail
+          cargo check -p horizon-client --target aarch64-apple-ios-sim \
+            --no-default-features --features audio,friends 2>&1 | tee ios-check-sim.log
+      - name: Host macOS unit tests
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d)
+          trap 'rm -rf "$scratch"' EXIT
+          mkdir -p "$scratch/home" "$scratch/data" "$scratch/config"
+          export HORIZON_HOME="$scratch/home"
+          export XDG_DATA_HOME="$scratch/data"
+          export XDG_CONFIG_HOME="$scratch/config"
+          export HORIZON_NO_AUDIO=1
+          export HORIZON_LAUNCHER_NO_SELF_UPDATE=1
+          cargo test -p horizon-client-input --lib
+          cargo test -p horizon-client-lib --lib --no-default-features --features audio,friends -- touch no_resources
+          cargo test -p horizon-client --lib --no-default-features --features audio,friends -- ios
+      - name: Build and package iOS device IPA
+        run: ./tools/ios/build.sh ipa --profile fast --out target/ios-device
+      - name: Build and package iOS simulator bundle
+        run: |
+          set -euo pipefail
+          ./tools/ios/build.sh sim --profile fast --out target/ios-sim
+          (cd target/ios-sim && ditto -c -k --norsrc --noextattr --noqtn --keepParent Horizon.app Horizon-sim.app.zip)
+      - name: Upload check logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ios-check-log
-          path: ios-check.log
+          name: ios-check-logs
+          path: |
+            ios-check-device.log
+            ios-check-sim.log
+          if-no-files-found: ignore
+      - name: Upload Horizon-iOS.ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: Horizon-iOS.ipa
+          path: target/ios-device/Horizon-iOS.ipa
+          if-no-files-found: error
+      - name: Upload Horizon-sim.app.zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: Horizon-sim.app.zip
+          path: target/ios-sim/Horizon-sim.app.zip
+          if-no-files-found: error

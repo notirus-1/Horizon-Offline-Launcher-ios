@@ -7,10 +7,8 @@ use crate::ui_theme::{self, Face, Ui, color};
 /// The launcher's download page.
 pub const DOWNLOAD_URL: &str = "https://playhorizon.dev";
 
-#[cfg(not(target_os = "ios"))]
-const TITLE: &str = "Start Horizon from the launcher";
-#[cfg(not(target_os = "ios"))]
-const PARAGRAPHS: [&str; 3] = [
+const DESKTOP_TITLE: &str = "Start Horizon from the launcher";
+const DESKTOP_PARAGRAPHS: [&str; 3] = [
     "This is the game the Horizon launcher installs and starts. On its own it has none of \
      Minecraft's files, so it can't start.",
     "Horizon needs your own copy of Minecraft: Java Edition. The launcher signs you in and \
@@ -19,14 +17,12 @@ const PARAGRAPHS: [&str; 3] = [
 ];
 // iOS: no launcher and no Java to prepare the files with; they are prepared on a computer and
 // copied into the app's folder, which the Files app shows (docs/ios.md).
-#[cfg(target_os = "ios")]
-const TITLE: &str = "Horizon needs your game files";
-#[cfg(target_os = "ios")]
-const PARAGRAPHS: [&str; 3] = [
+const IOS_TITLE: &str = "Horizon needs your game files";
+const IOS_PARAGRAPHS: [&str; 3] = [
     "Horizon has none of Minecraft's files, so it can't start yet. It needs your own copy of \
      Minecraft: Java Edition, prepared on a computer.",
     "On a computer, prepare the game with the Horizon launcher, then copy the folder \
-     horizon-client/26.3 into Files > On My iPhone > Horizon > Horizon.",
+     horizon-client/26.3 into Files > On My iPhone > Horizon.",
     "Then open Horizon again. The path below is where it looked.",
 ];
 const COLUMN: f32 = 560.0;
@@ -56,28 +52,43 @@ impl NoResources {
     /// The buttons' labels, actions and rectangles in dp, and the paragraphs' wrapped
     /// lines: one layout for drawing and clicks.
     fn layout(&self, ui: &Ui) -> Layout {
+        self.layout_for(ui, cfg!(target_os = "ios"))
+    }
+
+    fn layout_for(&self, ui: &Ui, ios: bool) -> Layout {
         let width = COLUMN.min(ui.w - 64.0).max(160.0);
         let x = ((ui.w - width) / 2.0).round();
-        let lines: Vec<Vec<String>> = PARAGRAPHS
+        let paragraphs = if ios {
+            &IOS_PARAGRAPHS
+        } else {
+            &DESKTOP_PARAGRAPHS
+        };
+        let lines: Vec<Vec<String>> = paragraphs
             .iter()
             .map(|p| wrap(ui, Face::Regular, BODY, p, width))
             .collect();
         let text_h = lines.iter().map(|l| l.len() as f32 * LINE).sum::<f32>()
             + (lines.len() - 1) as f32 * PARAGRAPH_GAP;
-        let height = TITLE_LINE + 16.0 + text_h + 28.0 + CONTROL + 20.0 + SMALL_LINE;
-        let y = ((ui.h - height) / 2.0).max(24.0).round();
-        let buttons_y = y + TITLE_LINE + 16.0 + text_h + 28.0;
-        let mut buttons = Vec::new();
-        let mut bx = x;
-        // iOS can't open a browser by starting a program, and nobody there downloads the launcher.
-        let choices: &[(&'static str, Action)] = if cfg!(target_os = "ios") {
-            &[("Quit", Action::Quit)]
+        // iOS can't open a browser by starting a program, nobody there downloads the launcher,
+        // and ActiveEventLoop::exit() is a no-op on iOS in winit 0.30.13.
+        let choices: &[(&'static str, Action)] = if ios {
+            &[]
         } else {
             &[
                 ("Download the launcher", Action::Download),
                 ("Quit", Action::Quit),
             ]
         };
+        let buttons_h = if choices.is_empty() {
+            0.0
+        } else {
+            28.0 + CONTROL
+        };
+        let height = TITLE_LINE + 16.0 + text_h + buttons_h + 20.0 + SMALL_LINE;
+        let y = ((ui.h - height) / 2.0).max(24.0).round();
+        let buttons_y = y + TITLE_LINE + 16.0 + text_h + 28.0;
+        let mut buttons = Vec::new();
+        let mut bx = x;
         for &(label, action) in choices {
             let w = (ui.measure(Face::Medium, BUTTON_TEXT, label) + 40.0).round();
             buttons.push(Button {
@@ -99,7 +110,12 @@ impl NoResources {
     }
 
     pub fn draw(&self, ui: &mut Ui) {
-        let layout = self.layout(ui);
+        self.draw_for(ui, cfg!(target_os = "ios"));
+    }
+
+    fn draw_for(&self, ui: &mut Ui, ios: bool) {
+        let layout = self.layout_for(ui, ios);
+        let title = if ios { IOS_TITLE } else { DESKTOP_TITLE };
         ui.rounded(0.0, 0.0, ui.w, ui.h, 0.0, color::BG);
         let mut y = layout.y;
         ui.text_line(
@@ -109,7 +125,7 @@ impl NoResources {
             layout.x,
             y,
             color::TEXT,
-            TITLE,
+            title,
         );
         y += TITLE_LINE + 16.0;
         for paragraph in &layout.lines {
@@ -143,7 +159,10 @@ impl NoResources {
                 button.label,
             );
         }
-        let small_y = layout.buttons[0].y + CONTROL + 20.0;
+        let small_y = match layout.buttons.first() {
+            Some(b) => b.y + CONTROL + 20.0,
+            None => y + 12.0,
+        };
         for (i, line) in wrap(
             ui,
             Face::Regular,
@@ -283,9 +302,46 @@ mod tests {
     }
 
     #[test]
+    fn ios_layout_has_no_dead_quit_button_and_fits() {
+        let screen = NoResources::new(std::path::Path::new("horizon-client/26.3"));
+        for size in [[2532, 1170], [1334, 750]] {
+            with_ui(size, (0.0, 0.0), |ui| {
+                let layout = screen.layout_for(ui, true);
+                assert!(layout.buttons.is_empty(), "{size:?}");
+                assert!(
+                    layout.x >= 0.0 && layout.x + layout.width <= ui.w,
+                    "{size:?}"
+                );
+                let text_h = layout
+                    .lines
+                    .iter()
+                    .map(|l| l.len() as f32 * LINE)
+                    .sum::<f32>()
+                    + layout.lines.len() as f32 * PARAGRAPH_GAP;
+                let small_lines = wrap(
+                    ui,
+                    Face::Regular,
+                    ui_theme::SMALL,
+                    &screen.looked_in,
+                    layout.width,
+                )
+                .len() as f32;
+                let bottom =
+                    layout.y + TITLE_LINE + 16.0 + text_h + 12.0 + small_lines * SMALL_LINE;
+                assert!(
+                    layout.y >= 0.0 && bottom <= ui.h,
+                    "{size:?}: bottom={bottom}, h={}",
+                    ui.h
+                );
+                screen.draw_for(ui, true);
+            });
+        }
+    }
+
+    #[test]
     fn text_wraps_within_the_column_and_keeps_every_word() {
         with_ui([1280, 720], (0.0, 0.0), |ui| {
-            for paragraph in PARAGRAPHS {
+            for paragraph in DESKTOP_PARAGRAPHS.into_iter().chain(IOS_PARAGRAPHS) {
                 let lines = wrap(ui, Face::Regular, BODY, paragraph, 300.0);
                 assert!(lines.len() > 1, "{paragraph}");
                 for line in &lines {

@@ -1803,22 +1803,27 @@ impl Title {
                     b(
                         cx - 100.0,
                         y + 96.0,
-                        98.0,
+                        if cfg!(target_os = "ios") { 200.0 } else { 98.0 },
                         &lang::get_or("menu.options", "Options..."),
                         true,
                         3,
                     )
                     .does(crate::widgets::Action::Options),
-                    b(
-                        cx + 2.0,
-                        y + 96.0,
-                        98.0,
-                        &lang::get_or("menu.quit", "Quit Game"),
-                        true,
-                        2,
-                    )
-                    .does(crate::widgets::Action::Exit),
                 ];
+                // iOS: ActiveEventLoop::exit() is a no-op in winit 0.30.13, so omit Quit Game.
+                if !cfg!(target_os = "ios") {
+                    buttons.push(
+                        b(
+                            cx + 2.0,
+                            y + 96.0,
+                            98.0,
+                            &lang::get_or("menu.quit", "Quit Game"),
+                            true,
+                            2,
+                        )
+                        .does(crate::widgets::Action::Exit),
+                    );
+                }
                 // CommonButtons' icon buttons; Horizon's Join a Friend (an
                 // invite code) sits behind vanilla's Friends button.
                 for (i, (key, plain, id, icon)) in [

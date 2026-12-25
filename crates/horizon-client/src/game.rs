@@ -413,6 +413,7 @@ mod tick_script;
 mod titles;
 mod tnt;
 mod totem;
+mod touch;
 mod trading;
 mod transient_blocks;
 mod trial_spawner;
@@ -2785,6 +2786,14 @@ struct Game<'a> {
     last_input: Instant,
     /// Controllers (Horizon's own).
     pad: pad::Pads,
+    /// Native Pocket Edition gameplay touch controls and HUD overlay.
+    touch: horizon_client::touch::TouchControls,
+    /// Touch-to-mouse/scroll/close adapter while menus or containers are open.
+    menu_touch: horizon_client::touch::MenuTouch,
+    /// Hold-to-descend state while flying via touch, separated from sneak toggle.
+    touch_fly_descend: bool,
+    /// App is currently suspended (e.g. iOS backgrounded): skip Metal submissions.
+    suspended: bool,
     frames: u64,
     /// The glint clock and options, read once at the start of each frame
     /// (game/item_draw.rs).
@@ -8426,6 +8435,7 @@ impl Game<'_> {
         self.frame_graph
             .draw(self.settings.horizon.overlay, &mut batch, &self.gui.atlas);
         self.draw_pad_cursor(&mut batch);
+        self.draw_touch_menu_overlay(&mut batch);
         batch
     }
     fn hud_layers(&mut self, size: [u32; 2]) -> HudBatch {
@@ -8843,6 +8853,7 @@ impl Game<'_> {
         }
         if show_hud {
             self.draw_pad_guide(&mut batch, guide_from);
+            self.draw_touch_gameplay_hud(&mut batch);
         }
         batch
     }
@@ -17031,7 +17042,13 @@ fn autosave_interval(rate: f32) -> i64 {
 }
 impl ApplicationHandler for Game<'_> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
+        if let Some(window) = &self.window {
+            if self.suspended {
+                self.suspended = false;
+                self.clock.reset();
+                self.previous = Instant::now();
+                window.request_redraw();
+            }
             return;
         }
         debug_keys::warm_debug_cpu();
@@ -17047,14 +17064,15 @@ impl ApplicationHandler for Game<'_> {
         let attributes = winit::platform::wayland::WindowAttributesExtWayland::with_name(
             attributes, "horizon", "horizon",
         );
-        // `--offscreen` renders into a texture: its window would only show white.
-        let window_step = startup::step("window.create");
-        let window = match event_loop.create_window(
+        let attributes = horizon_client::ios::configure_window(
             attributes
                 .with_inner_size(winit::dpi::LogicalSize::new(size[0], size[1]))
                 .with_fullscreen(fullscreen.then_some(winit::window::Fullscreen::Borderless(None)))
                 .with_visible(!self.options.offscreen),
-        ) {
+        );
+        // `--offscreen` renders into a texture: its window would only show white.
+        let window_step = startup::step("window.create");
+        let window = match event_loop.create_window(attributes) {
             Ok(w) => Arc::new(w),
             Err(e) => {
                 self.error = Some(e.into());
@@ -17081,6 +17099,32 @@ impl ApplicationHandler for Game<'_> {
         self.ime_area = None;
         self.apply_settings();
         self.previous = Instant::now();
+    }
+    fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+        self.suspended = true;
+        event_loop.set_control_flow(ControlFlow::Wait);
+        self.cancel_touch(event_loop);
+        self.physical_keys.clear();
+        self.physical_buttons.clear();
+        self.drag_button = None;
+        self.keys.clear();
+        self.capture(false);
+        if self.title.is_none() && self.screen == Screen::Playing && !self.screen_over_playing() {
+            self.pause_focus = None;
+            self.screen = Screen::Paused;
+        }
+        self.pause = self.pauses_game();
+        self.settings.save(&Self::options_path());
+        if let Some(server) = &self.integrated {
+            server.flush_save_for_suspend();
+        } else if self.title.is_none() && self.remote.is_none() && self.player.is_some() {
+            let _ = self.save_level(true);
+            self.save_world_state();
+        }
+    }
+    fn memory_warning(&mut self, _event_loop: &ActiveEventLoop) {
+        log::warn!("Horizon: received memory warning");
+        horizon_threads::release_free_memory();
     }
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let key = if self.window.as_ref().is_some_and(|w| w.id() == id)
@@ -17228,6 +17272,7 @@ impl Game<'_> {
     /// screen's own raw keys, text and mods' key hooks stay raw on purpose.
     fn handle_window_event_inner(&mut self, event_loop: &dyn EventLoopCtl, mut event: WindowEvent) {
         if let WindowEvent::Focused(false) = &event {
+            self.cancel_touch(event_loop);
             self.physical_keys.clear();
             self.physical_buttons.clear();
             self.drag_button = None;
@@ -17242,7 +17287,8 @@ impl Game<'_> {
                 [self.settings.toggle_crouch, self.settings.toggle_sprint],
                 [
                     self.pad
-                        .holds_action(&self.settings.controller, "key.sneak"),
+                        .holds_action(&self.settings.controller, "key.sneak")
+                        || self.touch_fly_descend,
                     self.pad
                         .holds_action(&self.settings.controller, "key.sprint"),
                 ],
@@ -17257,19 +17303,50 @@ impl Game<'_> {
             title.drop_file(path.clone());
         }
         // A character that comes with no key (Windows' Alt codes, `Alt` + digits on the numeric
-        // keypad: a `WM_CHAR` after the Alt is released) reaches winit as a key event with no
-        // physical key. GLFW's char callback types it in the focused text field (`charTyped`),
-        // and every screen's key handler here would drop it for want of a key code.
+        // keypad: a `WM_CHAR` after the Alt is released, or iOS UIKeyInput `insertText:`) reaches
+        // winit as a key event with no physical key. GLFW's char callback types it in the focused
+        // text field (`charTyped`), and every screen's key handler here would drop it for want of
+        // a key code. On iOS, the software keyboard Return key also arrives as `"\n"` here.
         if let WindowEvent::KeyboardInput {
-            event: key_event, ..
+            device_id,
+            event: key_event,
+            is_synthetic,
         } = &event
             && key_event.state == ElementState::Pressed
             && matches!(key_event.physical_key, PhysicalKey::Unidentified(_))
             && let Some(text) = key_event.text.as_deref()
         {
-            let text: String = text.chars().filter(|c| !c.is_control()).collect();
-            if !text.is_empty() && self.text_field_focused() && self.types_text() {
-                let _ = self.type_chars_into_screen(&text);
+            let enter = text.contains('\n') || text.contains('\r');
+            let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+            if !clean.is_empty() && self.text_field_focused() && self.types_text() {
+                let _ = self.type_chars_into_screen(&clean);
+            }
+            if enter {
+                let device_id = *device_id;
+                let is_synthetic = *is_synthetic;
+                let mut press = key_event.clone();
+                press.physical_key = PhysicalKey::Code(KeyCode::Enter);
+                press.logical_key = winit::keyboard::Key::Named(winit::keyboard::NamedKey::Enter);
+                press.text = None;
+                press.state = ElementState::Pressed;
+                let mut release = press.clone();
+                release.state = ElementState::Released;
+                self.handle_window_event_inner(
+                    event_loop,
+                    WindowEvent::KeyboardInput {
+                        device_id,
+                        event: press,
+                        is_synthetic,
+                    },
+                );
+                self.handle_window_event_inner(
+                    event_loop,
+                    WindowEvent::KeyboardInput {
+                        device_id,
+                        event: release,
+                        is_synthetic,
+                    },
+                );
             }
             return;
         }
@@ -17339,6 +17416,7 @@ impl Game<'_> {
                 | WindowEvent::MouseInput { .. }
                 | WindowEvent::MouseWheel { .. }
                 | WindowEvent::CursorMoved { .. }
+                | WindowEvent::Touch(..)
         ) {
             self.last_input = Instant::now();
         }
@@ -17445,6 +17523,9 @@ impl Game<'_> {
                     }
                 }
                 WindowEvent::RedrawRequested => {
+                    if self.suspended {
+                        return;
+                    }
                     if let Err(error) = self.render_closing_save() {
                         self.error = Some(error);
                         self.exit_on_error(event_loop);
@@ -17452,6 +17533,10 @@ impl Game<'_> {
                 }
                 _ => {}
             }
+            return;
+        }
+        if let WindowEvent::Touch(touch) = event {
+            self.handle_touch_event(event_loop, touch);
             return;
         }
         // ScreenEvent.KeyPressed.Pre: the open screen hears of the key before
@@ -18430,6 +18515,9 @@ impl Game<'_> {
                     self.mapped_key_event(key, event.state == ElementState::Pressed, event.repeat)?;
                 }
                 WindowEvent::RedrawRequested => {
+                    if self.suspended {
+                        return Ok(());
+                    }
                     horizon_client::spans::time("recover_device", || self.recover_device())?;
                     self.observe_fullscreen();
                     self.sync_ime();
@@ -18716,6 +18804,10 @@ impl Game<'_> {
     /// winit's `about_to_wait`: what happens between frames (stop requests, the closing
     /// save, world entry, the control socket, pads), then the next frame.
     pub(super) fn idle(&mut self, event_loop: &dyn EventLoopCtl) {
+        if self.suspended {
+            event_loop.set_control_flow(ControlFlow::Wait);
+            return;
+        }
         // A splitscreen player's game has nothing to save: P1's shuts the process down.
         if horizon_threads::stop_requests() > 0
             && !self.options.split_guest
@@ -19007,6 +19099,12 @@ impl<'a> Game<'a> {
             frame_end: now,
             last_input: now,
             pad: Default::default(),
+            touch: horizon_client::touch::TouchControls::new(
+                horizon_client::touch::load_style(std::path::Path::new(".")).as_deref(),
+            ),
+            menu_touch: horizon_client::touch::MenuTouch::new(),
+            touch_fly_descend: false,
+            suspended: false,
             frames: 0,
             glint_frame: Default::default(),
             kept_block_entities: Default::default(),
@@ -20499,6 +20597,7 @@ struct Loading {
     ui_at: Option<Instant>,
     title_drawn: bool,
     menu: startup_menu::StartupMenu,
+    suspended: bool,
     error: Option<Box<dyn std::error::Error>>,
 }
 /// How long the handoff waits for the first title frame before building the
@@ -20514,7 +20613,11 @@ impl Loading {
             || self.ui_at.is_none_or(|at| at.elapsed() >= TITLE_FRAME_WAIT)
     }
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
+        if let Some(window) = &self.window {
+            if self.suspended {
+                self.suspended = false;
+                window.request_redraw();
+            }
             return;
         }
         // The Window constructor: created fullscreen when options.txt or --fullscreen says so.
@@ -20534,14 +20637,15 @@ impl Loading {
         let attributes = winit::platform::wayland::WindowAttributesExtWayland::with_name(
             attributes, "horizon", "horizon",
         );
-        // `--offscreen` renders into a texture: its window would only show white.
-        let window_step = startup::step("window.create");
-        let window = match event_loop.create_window(
+        let attributes = horizon_client::ios::configure_window(
             attributes
                 .with_inner_size(winit::dpi::LogicalSize::new(size[0], size[1]))
                 .with_fullscreen(fullscreen.then_some(winit::window::Fullscreen::Borderless(None)))
                 .with_visible(!self.options.as_ref().is_some_and(|o| o.offscreen)),
-        ) {
+        );
+        // `--offscreen` renders into a texture: its window would only show white.
+        let window_step = startup::step("window.create");
+        let window = match event_loop.create_window(attributes) {
             Ok(w) => Arc::new(w),
             Err(e) => {
                 self.error = Some(e.into());
@@ -20653,6 +20757,15 @@ impl Loading {
         // The title frame's wait starts once its renderer is built.
         self.ui_at = Some(Instant::now());
     }
+    fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+        self.suspended = true;
+        let _ = self.menu.menu_touch.cancel();
+        event_loop.set_control_flow(ControlFlow::Wait);
+    }
+    fn memory_warning(&mut self, _event_loop: &ActiveEventLoop) {
+        log::warn!("Horizon: received memory warning");
+        horizon_threads::release_free_memory();
+    }
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         // The loop may run once more after exit(): keep the first error, the
         // one that ended loading.
@@ -20663,6 +20776,10 @@ impl Loading {
         if horizon_threads::stop_requests() > 0 {
             // No world is open yet: nothing to save.
             event_loop.exit();
+            return;
+        }
+        if self.suspended {
+            event_loop.set_control_flow(ControlFlow::Wait);
             return;
         }
         if let Err(error) = self.poll_menu_resources() {
@@ -20681,6 +20798,10 @@ impl Loading {
         event_loop.set_control_flow(ControlFlow::Poll);
     }
     fn draw(&mut self) {
+        if self.suspended {
+            return;
+        }
+        self.sync_menu_ime();
         let Some(size) = self
             .renderer
             .as_ref()
@@ -20788,6 +20909,7 @@ impl Loading {
         game.world_renderer_ready = true;
         game.fullscreen = self.fullscreen;
         game.panorama_rotation = self.panorama_rotation;
+        game.suspended = self.suspended;
         self.menu.handoff(&mut game);
         game.apply_settings();
         game.previous = Instant::now();
@@ -20820,6 +20942,18 @@ impl ApplicationHandler for App {
             App::Ready(game) => game.resumed(event_loop),
         }
     }
+    fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+        match self {
+            App::Loading(loading) => loading.suspended(event_loop),
+            App::Ready(game) => game.suspended(event_loop),
+        }
+    }
+    fn memory_warning(&mut self, event_loop: &ActiveEventLoop) {
+        match self {
+            App::Loading(loading) => loading.memory_warning(event_loop),
+            App::Ready(game) => game.memory_warning(event_loop),
+        }
+    }
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         match self {
             App::Loading(loading) => loading.window_event(event_loop, id, event),
@@ -20849,7 +20983,10 @@ impl ApplicationHandler for App {
                     event_loop.exit();
                     return;
                 }
-                match if loading.menu.reload_packs || !loading.ready_for_handoff() {
+                match if loading.suspended
+                    || loading.menu.reload_packs
+                    || !loading.ready_for_handoff()
+                {
                     None
                 } else {
                     loading.loaded.take()
@@ -20985,6 +21122,7 @@ fn run_loading(
         ui_at: None,
         title_drawn: false,
         menu,
+        suspended: false,
         error: None,
     };
     let mut app = App::Loading(Box::new(loading));
