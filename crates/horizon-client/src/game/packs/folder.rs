@@ -3,6 +3,12 @@
 use std::{io, path::Path, process::Command};
 
 pub(super) fn command(dir: &Path) -> io::Result<Command> {
+    if cfg!(target_os = "ios") {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "opening folders in a file manager is not supported on iOS",
+        ));
+    }
     let program = if cfg!(windows) {
         "explorer"
     } else if cfg!(target_os = "macos") {

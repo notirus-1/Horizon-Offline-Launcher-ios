@@ -11,12 +11,15 @@
 * **Goal:** run the **game client** (`crates/horizon-client`, binary `horizon-client`) on iOS.
 * **The launcher is NOT ported.** GPUI has no iOS backend, and an iOS app cannot download+exec
   code, spawn processes, or self-update. Its jobs are replaced on iOS (see section 3).
-* **Verification status:** Wave 1 and Wave 2 implementation is complete on `ios-port`. Host Linux
-  checks (`cargo fmt`, host unit tests, plist/YAML/shell validation, `check_public_tree.py`) are
-  verified locally; macOS cross-compilation (`aarch64-apple-ios` & `aarch64-apple-ios-sim`),
-  `Horizon-iOS.ipa` / `Horizon-sim.app.zip` packaging, and macOS host tests run in
-  `.github/workflows/ios-check.yaml` (awaiting the next macOS CI run on `ios-port`). Physical
-  iPhone/iPad testing has not been run yet (see section 4 and section 7).
+* **Verification status:** Waves 1–3 are committed locally on `ios-port` (`add8ae0`), and Wave 4
+  (iOS ergonomics, Touch Settings UI, `.zip` auto-import + single-`EventLoop` reload, deployment
+  target / CI hardening) is implemented on top of it. On Linux, **28+ workspace and core Apple
+  crates** cross-check cleanly for `aarch64-apple-ios` via real `rustc` (only `libmimalloc-sys`
+  and `ring` C build scripts require Xcode `xcrun`), alongside full `cargo fmt`, `cargo clippy -D
+  warnings`, host unit tests, and bundle/YAML/plist checks. Full `horizon-client` iOS linking and
+  `Horizon-iOS.ipa` / `Horizon-sim.app.zip` packaging run in `.github/workflows/ios-check.yaml`
+  (awaiting the next macOS CI run on `ios-port`). Physical iPhone/iPad testing remains (see
+  sections 4 and 7).
 
 ## 1. What the project is (map)
 
@@ -25,15 +28,15 @@ See `CLAUDE.md` / `AGENTS.md` (identical) for the full crate map. What matters f
 | Piece | Where | iOS relevance |
 |---|---|---|
 | Game binary | `crates/horizon-client/src/main.rs` -> `entry::main` -> `game::run_with` | **The thing we port.** `#![forbid(unsafe_code)]` in main.rs. |
-| iOS sandbox & window | `crates/horizon-client/src/ios.rs` | `Documents/` sandbox `chdir`, `horizon-client/26.3` default path, default render distance `6`, safe `WindowAttributesExtIOS` landscape/fullscreen setup. |
-| Renderer | `crates/horizon-client-render/src/gfx.rs`, `graphics.rs` (wgpu 30, WGSL) | Metal backend forced on iOS (`[Backends::METAL]`). |
-| Window/event loop | `crates/horizon-client/src/game.rs`, `game/integrated.rs`, `game/split.rs` | winit 0.30 (`UIApplicationMain`), `Suspended`/`Resumed`/`MemoryWarning` lifecycle + background-save flush, `UIKeyInput` software keyboard Return/IME. |
-| Touch controls & pointer | `crates/horizon-client/src/touch.rs`, `game/touch.rs`, `game/pointer_capture.rs` | Pocket Edition native touch engine & vector HUD renderer (Modern Joystick + Classic D-Pad + `MenuTouch`) and logical pointer capture. |
+| iOS sandbox, window & `.zip` import | `crates/horizon-client/src/ios.rs` | `Documents/` sandbox `chdir`, `horizon-client/26.3` default path, `extract_resources_zip_in()` safe `.zip` auto-import, safe `WindowAttributesExtIOS` landscape/fullscreen setup. |
+| Threads, memory & sysctl | `crates/horizon-threads/src/{lib.rs,ios_platform.rs,process_memory.rs}` | Caps iOS `worker_count()` (`.min(4)`) & `default_workers()` (`.min(2)`), provides safe `sysctlbyname` OS/model/RAM + Mach `MACH_TASK_BASIC_INFO` RSS (zero subprocesses on iOS). |
+| Renderer & mobile defaults | `crates/horizon-client-render/src/{gfx.rs,graphics.rs,graphics_ui.rs,hud.rs,settings.rs,audio.rs,crash.rs,telemetry.rs,server_terrain.rs}` | Metal-only (`[Backends::METAL]`), Apple-gated Metal UI options, iOS auto GUI scale cap (`<= 4`), iOS defaults (`render_distance=6`, `simulation_distance=6`, `auto_jump=true`), stable `ios-default` audio fingerprint, `Documents/` `minecraft_dir()`. |
+| Window/event loop | `crates/horizon-client/src/{game.rs,no_resources.rs}`, `game/{no_resources.rs,integrated.rs,split.rs}` | Single-`EventLoop` `App::{Missing, Loading, Ready}` (`UIApplicationMain`), `Suspended`/`Resumed`/`MemoryWarning` lifecycle + background-save flush, `UIKeyInput` software keyboard Return/IME. |
+| Touch controls & settings | `crates/horizon-client/src/touch.rs`, `game/{touch.rs,pointer_capture.rs,options.rs}`, `horizon-client-render/src/{extras.rs,options_ui.rs}` | Pocket Edition native touch engine & vector HUD (Modern Joystick + Classic D-Pad + `MenuTouch`), logical pointer capture, and `Options -> Controls -> Touch Settings...` persisted in `horizon-extras.txt`. |
 | Controller layer | `crates/horizon-client/src/game/pad.rs`, `pad_menu.rs`, `horizon-client-input/src/gamepad.rs` | Reusable: `PadState` (sticks, triggers, buttons). Touch controls feed this. |
-| Resources | `Options::parse` (`game.rs`), `ios::default_resources()`, `no_resources.rs` | Desktop defaults to `.local/horizon-client/26.3`; iOS reads `Documents/horizon-client/26.3` (`Files > On My iPhone > Horizon > horizon-client/26.3`). |
-| Bundle, IPA & docs | `ios/Info.plist`, `ios/Entitlements.plist`, `tools/ios/build.sh`, `docs/ios.md` | Builds `Horizon.app` (sim/device) and `Horizon-iOS.ipa` (ad-hoc or signed with Increased Memory Limit). |
-| CI | `.github/workflows/ios-check.yaml` | `macos-latest` check for device + simulator, host tests, and `.ipa` / simulator `.app.zip` artifact packaging. |
-| Prepare tool | `crates/horizon-prepare` | **Needs a JDK (javac + java).** Runs on desktop; players copy the output onto iOS. |
+| Bundle, IPA & docs | `ios/Info.plist`, `ios/Entitlements.plist`, `tools/ios/build.sh`, `docs/ios.md` | Builds `Horizon.app` (sim/device) and `Horizon-iOS.ipa` (`IPHONEOS_DEPLOYMENT_TARGET=15.0`, optional `--system-allocator`, `NSLocalNetworkUsageDescription`, Increased Memory Limit). |
+| CI | `.github/workflows/ios-check.yaml` | `macos-latest` check for device + simulator (`IPHONEOS_DEPLOYMENT_TARGET=15.0`), host unit tests, and `.ipa` / simulator `.app.zip` artifact packaging. |
+| Prepare tool | `crates/horizon-prepare` | **Needs a JDK (javac + java).** Runs on desktop; players copy or drop a `.zip` onto iOS. |
 | Launcher | `launcher/` (separate workspace) | Not ported. |
 
 Upstream ROADMAP.md ("Android, iOS and the browser") lists the missing pieces for mobile:
@@ -45,7 +48,8 @@ Java (#1750)**. Upstream already gated `horizon-dualsense` for iOS (#1813).
 1. **No JVM, no `fork/exec`.** `horizon-prepare` compiles Java oracles and runs vanilla exporters.
    => The prepared resource folder (`horizon-client/26.3/`, includes ~380 MB of sounds) must be built
    on a desktop with the launcher/`horizon-prepare` and **imported** onto the device (Files app /
-   Finder file sharing). A pure-Rust prepare is the long-term fix (upstream #1750).
+   Finder file sharing, or dropped as a `.zip` that Horizon extracts automatically). A pure-Rust
+   prepare is the long-term fix (upstream #1750).
 2. **Never ship Mojang files.** The `.ipa` must contain no jar/assets/prepared resources
    (`tools/check_public_tree.py` enforces this for the repo). The app reads them from its own
    `Documents/` sandbox.
@@ -58,34 +62,47 @@ Java (#1750)**. Upstream already gated `horizon-dualsense` for iOS (#1813).
    rely on `UIKeyInput` software keyboard Return/IME events.
 5. **No Vulkan/GL.** Only Metal. wgpu's `gles`/`vulkan` features still *compile* (vulkan backend is
    compiled on all native targets), but must not be tried at runtime.
-6. **Memory (jetsam):** iPhones kill apps at roughly 1.5-3 GB. Render distance defaults to `6` on
-   iOS (`ios::DEFAULT_RENDER_DISTANCE`), and worker threads / LOD should stay conservative.
-7. **Lifecycle:** iOS forbids Metal submissions once backgrounded and suspends apps without
-   notice. Pause Metal frame submissions and flush the world save on `Suspended`, handle
-   `MemoryWarning`, and resume rendering on `Resumed` (with `wgpu` reconfiguring/recreating the
-   swapchain if lost).
+6. **Memory (jetsam):** iPhones kill apps at roughly 1.5-3 GB. Render distance and simulation
+   distance default to `6` on iOS (`settings.rs` / `ios::DEFAULT_RENDER_DISTANCE`), and worker
+   threads are capped (`worker_count().min(4)`, `default_workers().min(2)`).
+7. **Lifecycle & single `EventLoop`:** iOS forbids Metal submissions once backgrounded, suspends
+   apps without notice, and `UIApplicationMain` never allows creating a second `EventLoop`. Pause
+   Metal frame submissions and flush the world save on `Suspended`, handle `MemoryWarning`, resume
+   rendering on `Resumed` (with `wgpu` reconfiguring/recreating the swapchain if lost), and run
+   `Missing -> Loading -> Ready` inside a single `EventLoop` `App`.
 8. **Entitlements:** Increased Memory Limit (`com.apple.developer.kernel.increased-memory-limit`) is
-   requested in `ios/Entitlements.plist`; JIT is *not* needed (AOT Rust, and `horizon-mods` stays
-   index-only without the WASM runtime).
+   requested in `ios/Entitlements.plist`; `com.apple.developer.networking.multicast` is intentionally
+   omitted so free Apple ID / AltStore / SideStore / Sideloadly signing continues to work (direct IP
+   and Play with Friends work with `NSLocalNetworkUsageDescription` alone). JIT is *not* needed
+   (AOT Rust, and `horizon-mods` stays index-only without the WASM runtime).
 
 ## 3. Design
 
 * Build the **existing bin** for `aarch64-apple-ios` (device) and `aarch64-apple-ios-sim` with
-  `--no-default-features --features audio,friends`.
+  `--no-default-features --features audio,friends` (plus optional `--system-allocator` flag in
+  `tools/ios/build.sh` appending `,system-allocator`), with `IPHONEOS_DEPLOYMENT_TARGET=15.0`
+  exported (and `SDKROOT` left unset so `cc-rs` auto-detects `iphoneos` vs `iphonesimulator`).
   No FFI entry point: winit's `run_app` starts `UIApplicationMain` from `main()`.
   Package the executable into `Horizon.app` and `Horizon-iOS.ipa` (`ios/` templates, built by
   `tools/ios/build.sh`; documented in `docs/ios.md`).
 * `crates/horizon-client/src/ios.rs`: sandbox setup (`chdir` into `Documents/`), default
-  `--resources` (`horizon-client/26.3`), mobile defaults (`DEFAULT_RENDER_DISTANCE = 6`), and safe
+  `--resources` (`horizon-client/26.3`), mobile defaults (`DEFAULT_RENDER_DISTANCE = 6`), safe
+  `extract_resources_zip_in(game_dir, target)` for automatic `.zip` import, and safe
   `configure_window()` using `winit::platform::ios::WindowAttributesExtIOS`
   (`ValidOrientations::Landscape`, hidden status bar and home indicator, deferred system screen
   edges).
-* **Resources:** the app expects `Documents/horizon-client/26.3/` (same layout as
-  `.local/horizon-client/26.3`, shown in iOS Files as `Files > On My iPhone > Horizon >
+* **Resources & seamless `.zip` import:** the app expects `Documents/horizon-client/26.3/` (same
+  layout as `.local/horizon-client/26.3`, shown in iOS Files as `Files > On My iPhone > Horizon >
   horizon-client/26.3`). `UIFileSharingEnabled` + `LSSupportsOpeningDocumentsInPlace` expose
-  `Documents/` directly in the Files app. If missing, `no_resources.rs` shows an iOS-specific
-  message pointing to `Files > On My iPhone > Horizon` with no dead Quit button.
-* **Touch controls:** native Pocket Edition touch engine and vector HUD renderer
+  `Documents/` directly in the Files app. Players can copy the folder directly OR drop a `.zip`
+  archive containing `horizon-resources.json` (at root, `26.3/`, or `horizon-client/26.3/`) into
+  `Files > On My iPhone > Horizon`: `extract_resources_zip_in()` safely extracts via
+  `enclosed_name()` (rejecting zip-slip/symlinks, skipping `__MACOSX/` & `._*`) and deletes the
+  consumed `.zip` to save storage. If missing at startup, the single-`EventLoop` `App::Missing`
+  screen points to `Files > On My iPhone > Horizon` with a `"Check again"` (`Action::Retry`) button
+  and also auto-extracts/re-checks on `Resumed` (switching back from Files), transitioning directly
+  to `App::Loading -> App::Ready` on the same `Window` + `Renderer` without force-quitting.
+* **Touch controls & settings:** native Pocket Edition touch engine and vector HUD renderer
   (`crates/horizon-client/src/touch.rs` + `crates/horizon-client/src/game/touch.rs`). Supports
   Modern Joystick (default, floating 360° analog stick + outer-ring sprint + ergonomic action
   cluster) and Classic 5-button D-Pad (with dynamic `↖`/`↗` diagonal forward-strafe slide and
@@ -93,61 +110,91 @@ Java (#1750)**. Upstream already gated `horizon-dualsense` for iOS (#1813).
   expanding circle with pan-while-mining, hotbar tap + hold-to-drop stack + `[•••]` inventory
   button, double-tap Jump flight + vertical Fly Up/Down (`FlyDescend`), and direct-tap `MenuTouch`
   (synthetic mouse/scroll events, `[✕]` close button, and container hold-to-split half stack).
-  Feeds `PadState` and direct look/hotbar/fly actions into gameplay.
-* **Backends:** `backend_order()` returns `[Backends::METAL]` on iOS.
+  Customizable in **Options → Controls → Touch Settings…** (`Page::Touch` in `options_ui.rs`,
+  `TouchSettings` persisted in `horizon-extras.txt`: style, button size `0.75..=1.50`, sensitivity
+  `0.50..=2.00`, opacity `0.25..=1.00`, swap Jump & Sneak), synced with the in-game top-bar style
+  switcher. iOS auto GUI scale is capped at `4` (`hud::auto_scale_for`) so iPads do not overlap the
+  hotbar with touch buttons, and `auto_jump` defaults to `true`.
+* **Backends:** `backend_order()` returns `[Backends::METAL]` on iOS; Metal-unsupported graphics
+  settings (`GraphicsApi`, `TranslucentBatching`, `GpuCulling`) are hidden via
+  `target_vendor = "apple"`.
 
 ## 4. Status
 
 ### Implemented
 
-* **Platform & compile readiness (Wave 1 + initial WIP):**
-  * Metal-only backend selection (`graphics.rs`, `gfx.rs`), iOS Cargo feature/dependency gating
-    (`horizon-client*`, `horizon-hdr`), clipboard stub (`clipboard.rs`).
-  * `keybinds.rs` iOS fix for missing `KeyEventExtModifierSupplement` (GitHub Actions run
-    `44955484809`).
-  * `entry.rs` Darwin `RLIMIT_NOFILE` cap (`target_vendor = "apple"`).
-  * `ios.rs` flattened `Documents/` sandbox + `configure_window()` landscape/fullscreen settings.
-  * `no_resources.rs` & `title.rs` iOS UX cleanup (accurate Files path, removed dead Quit buttons).
-* **App bundle, build tooling & documentation (Wave 1):**
-  * `ios/Info.plist` (Universal iPhone/iPad, iOS 15.0+, `UILaunchScreen`, `UIFileSharingEnabled`,
-    `LSSupportsOpeningDocumentsInPlace`, landscape-only, `CADisableMinimumFrameDurationOnPhone`).
-  * `ios/Entitlements.plist` (`com.apple.developer.kernel.increased-memory-limit`).
-  * `tools/ios/build.sh` (`sim`, `device`, `ipa`; `fast`/`release`/`dev` profiles; `sips` icons;
-    ad-hoc or `IOS_SIGN_IDENTITY` signing; `ditto --keepParent` / `zip` IPA packaging; Simulator
-    `--install`).
-  * `docs/ios.md` player & developer guide.
-* **Pocket Edition touch controls, lifecycle, pointer & keyboard (Wave 2):**
-  * `crates/horizon-client/src/touch.rs` & `crates/horizon-client/src/game/touch.rs`.
-  * `crates/horizon-client/src/game/pointer_capture.rs` (logical pointer capture).
-  * `Suspended`/`Resumed`/`MemoryWarning` lifecycle handling & background-save flush
-    (`game.rs`, `game/integrated.rs`, `game/split.rs`, `no_resources.rs`).
-  * `UIKeyInput` software keyboard Return and IME text-input support (`game.rs`, `startup_menu.rs`).
-  * `.github/workflows/ios-check.yaml` expanded for device + simulator checks, host tests, and
-    `.ipa` / `.app.zip` artifact builds.
+* **Waves 1–3 (committed locally at `add8ae0` on `ios-port`):**
+  * Platform & compile fixes: Metal-only backend, `keybinds.rs` `KeyEventExtModifierSupplement`
+    iOS gate, `entry.rs` Apple `RLIMIT_NOFILE` cap, `horizon-threads/src/process_memory.rs`
+    macOS-only `proc_pidinfo` gate, flattened `Documents/` sandbox + `configure_window()`,
+    removed dead Quit buttons (`no_resources.rs`, `title.rs`).
+  * Bundle, build tooling & docs: `ios/Info.plist`, `ios/Entitlements.plist`, `tools/ios/build.sh`,
+    `docs/ios.md`, `.github/workflows/ios-check.yaml`.
+  * Pocket Edition touch controls & lifecycle: `touch.rs` + `game/touch.rs` (including `FlyDescend`
+    hold-latch / stationary landing fixes & `DropSelectedStack` guard), `pointer_capture.rs`,
+    `Suspended`/`Resumed`/`MemoryWarning` + `flush_save_for_suspend()`, and `UIKeyInput` software
+    keyboard Return/IME support.
+* **Wave 4A (iOS real-device ergonomics, Touch Settings & networking):**
+  * `hud.rs` iOS auto GUI scale cap (`<= 4`), `graphics_ui.rs` & `options_ui.rs`
+    `target_vendor = "apple"` Metal UI gates, `settings.rs` iOS defaults (`render_distance=6`,
+    `simulation_distance=6`, `auto_jump=true`), `audio.rs` stable `ios-default` fingerprint,
+    `server_terrain.rs` `Documents/` path, and clean iOS guards for `open_folder`/`open_uri`
+    (`packs/folder.rs`, `packs.rs`, `title/world_management.rs`).
+  * `horizon-threads`: iOS `worker_count().min(4)` & `default_workers().min(2)` caps; safe
+    `ios_platform` (`sysctlbyname` OS/model/RAM + Mach `MACH_TASK_BASIC_INFO` RSS) wired into
+    `process_memory::resident_bytes()`, `crash.rs`, and `telemetry.rs`.
+  * `extras.rs`, `options_ui.rs`, `en_us.json`, `touch.rs`, `game/touch.rs`, `game/options.rs`,
+    `game.rs`: `TouchSettings` persisted in `horizon-extras.txt`, translated `Page::Touch` UI,
+    and live button scale / sensitivity / opacity / swap Jump & Sneak / top-bar style sync.
+  * `ios.rs`: `extract_resources_zip_in(game_dir, target)` with zip-slip/symlink/macOS junk safety.
+  * `ios/Info.plist` & `docs/ios.md`: added `NSLocalNetworkUsageDescription` (keeping multicast
+    entitlement out of `ios/Entitlements.plist` for free sideloading) and documented `.zip` import,
+    Touch Settings, and Local Network vs multicast caveats.
+* **Wave 4B (Single-`EventLoop` `.zip` reload, deployment target & CI hardening):**
+  * `no_resources.rs`, `entry.rs`, `game/no_resources.rs`, `game.rs`: single-`EventLoop`
+    `App::Missing -> App::Loading -> App::Ready` state machine reusing `Window` + `Renderer`,
+    automatic `extract_resources_zip_in()` on launch and `Resumed` (returning from Files), and
+    iOS `"Check again"` (`Action::Retry`) button with on-screen status feedback.
+  * `tools/ios/build.sh` & `.github/workflows/ios-check.yaml`: exported
+    `IPHONEOS_DEPLOYMENT_TARGET=15.0` (matching `MinimumOSVersion` while keeping `SDKROOT` unset
+    for `cc-rs`), added `--system-allocator` flag to `tools/ios/build.sh`, expanded PR paths and
+    macOS host unit tests (`horizon-threads`, `horizon-client-render` iOS/touch/graphics tests).
 
 ### Verification status
 
+* **Real `aarch64-apple-ios` `rustc` cross-check on Linux (pre-flight audit #24 & #34):**
+  * **28+ workspace & core Apple crates compiled cleanly with 0 errors** for `aarch64-apple-ios`:
+    21 workspace crates (`horizon-core`, `horizon-items`, `horizon-command`, `horizon-protocol`,
+    `horizon-world`, `horizon-assets`, `horizon-client-core`, `horizon-client-input`,
+    `horizon-hdr`, `horizon-narrator`, `horizon-telemetry`, `horizon-bench`, `horizon-friends`,
+    `horizon-theme`, `horizon-optifine`, `horizon-polytone`, `horizon-shader-api`,
+    `horizon-shaders`, `horizon-anticheat`, `horizon-chat-filter`, `horizon-mods` index-only),
+    plus core Apple deps (`wgpu-hal`, `wgpu`, `cpal`, `coreaudio-rs`, `fs4`, `rustix@1.1.5`,
+    `horizon-mcp`) and `horizon-threads/src/{ios_platform.rs,process_memory.rs}` against
+    `libc 0.2.190` (`wgpu-hal` & `horizon-client-input` also verified on `aarch64-apple-ios-sim`).
+  * Only `libmimalloc-sys` and `ring 0.17.14` C build scripts require Xcode `xcrun` on macOS;
+    line-by-line audit of the remaining 5 workspace crates found zero iOS compile/link blockers.
 * **Verified locally on Linux:**
-  * `cargo fmt --check` and isolated host unit tests (`cargo test -p horizon-client-input --lib`,
-    `cargo test -p horizon-client-lib --lib --no-default-features --features audio,friends -- touch no_resources`,
-    and `cargo test -p horizon-client --lib --no-default-features --features audio,friends -- ios`,
-    since `ios::tests` compiles in `horizon-client --lib`, not `--bin horizon-client`).
-  * `bash -n tools/ios/build.sh` and stub end-to-end smoke tests covering `sim`, `device`, `ipa`,
-    `codesign`, `sips`, `plutil`, `ditto`, and `xcrun simctl` branches.
-  * `plistlib.loads` validation of `ios/Info.plist` (with `@VERSION@` substituted) and
-    `ios/Entitlements.plist`.
-  * YAML validation of `.github/workflows/ios-check.yaml` and `python3 tools/check_public_tree.py`.
+  * `cargo fmt --check`, `cargo clippy -D warnings` (both `--no-default-features --features
+    audio,friends` and default desktop features), and isolated host unit tests (`horizon-threads`,
+    `horizon-client-input`, `horizon-client-render` `hud`/`settings`/`extras`/`options_ui`/
+    `graphics_ui`/`server_terrain`/`crash`/`telemetry`/`audio`, `horizon-client-core` `lang`,
+    `horizon-client-lib` `touch`/`no_resources`/`title`, and `horizon-client --lib -- ios`).
+  * `bash -n tools/ios/build.sh` + stub smoke tests (`sim`, `device`, `ipa`, `--system-allocator`,
+    `IPHONEOS_DEPLOYMENT_TARGET`, `codesign`, `sips`, `plutil`, `ditto`, `xcrun simctl`),
+    `plistlib.loads` on `ios/Info.plist` & `ios/Entitlements.plist`, `ruby -ryaml` on
+    `.github/workflows/ios-check.yaml`, and `python3 tools/check_public_tree.py`.
 * **Pending macOS GitHub Actions CI run (`.github/workflows/ios-check.yaml`):**
   * `cargo check` for `aarch64-apple-ios` and `aarch64-apple-ios-sim` with
-    `--no-default-features --features audio,friends`.
-  * Host macOS unit tests (`horizon-client-input --lib`, `horizon-client-lib --lib`,
-    `horizon-client --lib -- ios`).
+    `IPHONEOS_DEPLOYMENT_TARGET=15.0` and `--no-default-features --features audio,friends`.
+  * Host macOS unit tests (`horizon-threads`, `horizon-client-input`, `horizon-client-render`,
+    `horizon-client-lib`, `horizon-client --lib -- ios`).
   * Real Xcode/macOS build & packaging of `Horizon-iOS.ipa` and `Horizon-sim.app.zip`.
 * **Remaining / not yet tested on physical iOS hardware:**
   * Booting and playing in the iOS Simulator and on a physical iPhone/iPad (A-series GPU limits,
-    texture array layers, GPU culling / OIT, Metal surface recreation across app switching, and
-    real-world Jetsam memory behavior).
-  * Verifying vendored `third_party/wgpu-hal` Metal HDR CoreGraphics symbols against the iOS SDK.
+    texture array layers, GPU culling / OIT, Metal swapchain recovery across app switching,
+    real-world Jetsam behavior, `mimalloc` `tpidrro_el0` TLS slot safety, and `cpal` post-call
+    `AVAudioSession` interruption recovery).
   * Optional iOS polish: `CoreHaptics` tactile feedback, `UIPasteboard` clipboard integration,
     MFi/Bluetooth controller support (`controllers` feature), and pure-Rust preparation (upstream
     #1750).
@@ -159,7 +206,7 @@ Java (#1750)**. Upstream already gated `horizon-dualsense` for iOS (#1813).
     backend order (`graphics.rs`, `gfx.rs`), `logging.rs` app-support home, `clipboard.rs` iOS
     stub, `horizon-hdr` and `horizon-client*` `Cargo.toml` target gates, `no_resources.rs` iOS
     copy, initial `.github/workflows/ios-check.yaml` (`macos-latest`), and `IOS_PORT_HANDOFF.md`.
-* **Wave 1 (Platform fixes, bundle & docs):**
+* **Wave 1 (Platform fixes, bundle & docs — included in `add8ae0`):**
   * `crates/horizon-client-input/src/keybinds.rs`: gated `KeyEventExtModifierSupplement` behind
     `#[cfg(not(target_os = "ios"))]` with an iOS no-op `learn_layout` to fix the `aarch64-apple-ios`
     compile error from CI run `44955484809`.
@@ -179,7 +226,7 @@ Java (#1750)**. Upstream already gated `horizon-dualsense` for iOS (#1813).
     ProMotion `CADisableMinimumFrameDurationOnPhone`, app icon entries), `ios/Entitlements.plist`
     (`com.apple.developer.kernel.increased-memory-limit`), executable `tools/ios/build.sh`
     (`sim|device|ipa`, `--profile fast|release|dev`, `--install`, `--out DIR`), and `docs/ios.md`.
-* **Wave 2 (Pocket Edition touch controls, iOS lifecycle, software keyboard & CI):**
+* **Wave 2 & Wave 3 audit fixes (committed at `add8ae0`):**
   * Added `crates/horizon-client/src/touch.rs` and `crates/horizon-client/src/game/touch.rs`:
     complete Pocket Edition touch controls engine & vector HUD renderer (Modern Joystick + Sprint
     outer ring/pill, Classic 5-button D-Pad with dynamic `↖`/`↗` forward-diagonal slide and
@@ -188,30 +235,66 @@ Java (#1750)**. Upstream already gated `horizon-dualsense` for iOS (#1813).
     pan-while-mining, hotbar tap + hold-to-drop stack + `[•••]` inventory button, double-tap Jump
     flight + vertical Fly Up/Down, and `MenuTouch` `[✕]` close button + container hold-to-split
     half stack).
-  * Added `crates/horizon-client/src/game/pointer_capture.rs`: logical pointer capture decoupled
-    from unsupported iOS cursor grab.
-  * Updated `crates/horizon-client/src/game.rs`, `game/integrated.rs`, `game/split.rs`, and
-    `game/no_resources.rs`: handled iOS `Suspended`, `Resumed`, and `MemoryWarning` events by
-    pausing Metal frame submissions and flushing world saves on suspend, releasing free memory on
-    memory warning, and resuming rendering on `Resumed` (with `wgpu` reconfiguring/recreating the
-    swapchain if lost).
-  * Updated `crates/horizon-client/src/game.rs` and `game/startup_menu.rs`: added `UIKeyInput`
-    software keyboard Return and IME text-input support.
-  * Updated `.github/workflows/ios-check.yaml`: checks both `aarch64-apple-ios` and
-    `aarch64-apple-ios-sim` with `--no-default-features --features audio,friends`, caches Cargo via
-    `Swatinem/rust-cache@v2`, runs isolated macOS host unit tests, packages `Horizon-iOS.ipa` and
-    `Horizon-sim.app.zip` via `tools/ios/build.sh`, and uploads logs and build artifacts.
+  * Fixed Wave 3 audit bugs before committing `add8ae0`: restricted `libc::proc_pidinfo`/
+    `proc_taskinfo` in `horizon-threads/src/process_memory.rs` to `target_os = "macos"`, preserved
+    `KeyCode::ShiftLeft` while `touch_fly_descend` is active (`play_input.rs`, `game.rs`), added
+    `TouchControls::sync_flying()` to clear `FlyDescend` on stationary landing, and guarded
+    `DropSelectedStack` against menu/spectator `pad.drop_stack` leaks.
+  * Added `crates/horizon-client/src/game/pointer_capture.rs`, handled iOS `Suspended`/`Resumed`/
+    `MemoryWarning` lifecycle + `flush_save_for_suspend()` (`game.rs`, `game/integrated.rs`,
+    `game/split.rs`, `game/no_resources.rs`), added `UIKeyInput` software keyboard Return/IME
+    support (`game.rs`, `game/startup_menu.rs`), and expanded `.github/workflows/ios-check.yaml`.
+* **Wave 4A (iOS real-device readiness, Touch Settings & networking):**
+  * `crates/horizon-client-render/src/hud.rs`: added `auto_scale_for(window, limit, ios)` capping
+    iOS auto GUI scale at `4` so iPad Air/Pro hotbar + `[•••]` never overlaps touch action buttons.
+  * `crates/horizon-client-render/src/{graphics_ui.rs,options_ui.rs}`: switched Metal-unsupported
+    rows from `target_os = "macos"` to `target_vendor = "apple"`.
+  * `crates/horizon-threads/src/{lib.rs,ios_platform.rs,process_memory.rs}` +
+    `crates/horizon-client-render/src/{crash.rs,telemetry.rs}`: capped iOS `worker_count().min(4)`
+    & `default_workers().min(2)`; added safe `sysctlbyname` OS/model/RAM + Mach
+    `MACH_TASK_BASIC_INFO` RSS helpers wired into `resident_bytes()`, crash reports, and telemetry
+    (zero subprocesses on iOS).
+  * `crates/horizon-client-render/src/{settings.rs,audio.rs,server_terrain.rs}` +
+    `crates/horizon-client/src/{game/packs/folder.rs,game/packs.rs,title/world_management.rs}`:
+    iOS defaults (`render_distance=6`, `simulation_distance=6`, `auto_jump=true`), stable
+    `ios-default` audio fingerprint, `Documents/` `minecraft_dir()`, and clean iOS `open_folder`/
+    `open_uri` guards.
+  * `crates/horizon-client-render/src/{extras.rs,options_ui.rs}`,
+    `crates/horizon-client/assets/horizon/lang/en_us.json`,
+    `crates/horizon-client/src/{touch.rs,game.rs,game/touch.rs,game/options.rs}`: added
+    `TouchSettings` (`horizon-extras.txt`), translated `Page::Touch` under `Page::Controls`, and
+    live scaling/sensitivity/opacity/swap-jump-sneak/top-bar sync.
+  * `crates/horizon-client/src/ios.rs`: added `extract_resources_zip_in()` supporting root, `26.3/`,
+    and `horizon-client/26.3/` archives with zip-slip/symlink protection and cleanup of consumed zips.
+  * `ios/Info.plist` & `docs/ios.md`: added `NSLocalNetworkUsageDescription` (keeping multicast
+    entitlement omitted from `ios/Entitlements.plist`) and documented `.zip` import, Touch Settings,
+    and Local Network caveats. (`UIPasteboard` was intentionally deferred because `objc2-ui-kit`
+    methods are `unsafe` under `horizon-client-input`'s `#![forbid(unsafe_code)]` and depending on
+    `horizon-threads` pulls `libmimalloc-sys` into pure-Rust `horizon-client-input`.)
+* **Wave 4B (Single-`EventLoop` `.zip` reload, pre-flight fixes & CI hardening):**
+  * `crates/horizon-client/src/{no_resources.rs,entry.rs,game/no_resources.rs,game.rs}`: moved
+    `Missing` into the single-`EventLoop` `App::{Missing, Loading, Ready}` state machine reusing
+    `Window` + `Renderer`, wired `ios::extract_resources_zip_in()` on launch, `Resumed`, and iOS
+    `"Check again"` (`Action::Retry`), with on-screen status feedback when extraction fails or
+    resources are still missing.
+  * `tools/ios/build.sh` & `.github/workflows/ios-check.yaml` (pre-flight audit #34): exported
+    `IPHONEOS_DEPLOYMENT_TARGET=15.0` (matching `MinimumOSVersion`, keeping `SDKROOT` unset so
+    `cc-rs` auto-detects `iphoneos` vs `iphonesimulator`), added `--system-allocator` flag to
+    `tools/ios/build.sh`, listed explicit crate paths in `pull_request.paths`, and expanded macOS
+    host unit tests to include `horizon-threads` and `horizon-client-render` iOS/touch/graphics
+    suites.
 
 ## 6. First steps on a Mac
 
 ```sh
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+export IPHONEOS_DEPLOYMENT_TARGET=15.0  # keep SDKROOT unset so cc-rs picks the right SDK
 cargo check --target aarch64-apple-ios -p horizon-client --no-default-features --features audio,friends
 cargo check --target aarch64-apple-ios-sim -p horizon-client --no-default-features --features audio,friends
 ```
 
-If both checks succeed (or after fixing any remaining iOS SDK `cfg`/symbol issues such as
-`third_party/wgpu-hal` Metal CoreGraphics names):
+Build and package with `tools/ios/build.sh` (which sets `IPHONEOS_DEPLOYMENT_TARGET=15.0`
+automatically):
 
 ```sh
 # Build, install, and launch on a booted iOS Simulator:
@@ -219,28 +302,40 @@ tools/ios/build.sh sim --install
 
 # Build an ad-hoc sideloadable .ipa for a physical iPhone/iPad (or set IOS_SIGN_IDENTITY):
 tools/ios/build.sh ipa --profile release
+
+# Fallback build using the iOS system allocator instead of mimalloc:
+tools/ios/build.sh ipa --profile release --system-allocator
 ```
 
-See `docs/ios.md` for copying `horizon-client/26.3` into the Simulator container or
-`Files > On My iPhone > Horizon`.
+See `docs/ios.md` for copying `horizon-client/26.3` (or dropping a `.zip`) into the Simulator
+container or `Files > On My iPhone > Horizon`.
 
 ## 7. Known risks / open questions
 
 * **WASM mods** (`horizon-mods`, wasmtime?) need JIT; iOS forbids it. Keep `horizon-mods` on
   `default-features = false, features = ["index"]` so the runtime (`mods` feature) is not pulled in
   on iOS.
-* `third_party/wgpu-hal` (vendored 30.0.1) Metal backend: patched for HDR CoreGraphics names on
-  macOS. Verify it compiles cleanly against the iOS SDK (it uses `target_vendor = "apple"` for
-  deps, but CoreGraphics colour space names can differ on iOS). HDR is off by default; disabling
-  the HDR path on iOS is fine.
-* `mimalloc` on iOS (`horizon-threads`): `target_vendor = "apple"` paths exist; if the build or the
-  run is unstable on device, build with `--features audio,friends,system-allocator`.
-* `wgpu` limits on Apple GPUs (A-series): the renderer takes `adapter.limits()` and masks optional
-  features by `adapter.features()`, so it should adapt; `check_layers` (texture array layers) and
-  GPU culling / OIT features still need physical-device testing on mobile GPUs.
-* `std::process::Command` call sites (open folder, `ps`, crash system info) fail on iOS; verify
-  they are handled gracefully (`if let Ok`), never `unwrap`.
-* Optional future iOS integrations: `CoreHaptics` for touch feedback, `UIPasteboard` for native
-  clipboard support (currently stubbed in `clipboard.rs`), and MFi/Bluetooth controller support.
-* App Store: apps that run user-supplied game data are fine; apps that download executable code
+* **`libmimalloc-sys` (vendored mimalloc v3) watchpoint:** C compilation is iOS-safe, and Apple
+  `ld64`/`ld_prime` `-Wl,-stack_size,0x800000` is verified safe, but `prim.h:373-379` uses hardcoded
+  `tpidrro_el0` TLS slots 108/109 on `__APPLE__`. If any real iOS version collides on TLS slots or
+  exhibits Jetsam instability, rebuild with `tools/ios/build.sh ... --system-allocator` (passes
+  `--features audio,friends,system-allocator`).
+* **`cpal 0.16` `AVAudioSession` on physical devices:** compiles and links cleanly (`RemoteIO` +
+  default `SoloAmbient` session), and `audio.rs` returns a stable `ios-default` fingerprint, but
+  audio recovery after phone-call / Siri interruptions still needs physical-device testing.
+* **`third_party/wgpu-hal` (vendored 30.0.1) Metal backend:** cross-checked cleanly for both
+  `aarch64-apple-ios` and `aarch64-apple-ios-sim` (macOS AppKit HDR code is gated on
+  `target_os = "macos"`).
+* **`wgpu` limits on Apple GPUs (A-series):** the renderer takes `adapter.limits()` and masks
+  optional features by `adapter.features()`, so it should adapt; `check_layers` (texture array
+  layers) and GPU culling / OIT features still need physical-device testing on mobile GPUs.
+* **Local Network vs multicast discovery:** `ios/Info.plist` includes
+  `NSLocalNetworkUsageDescription` so direct IP and Play with Friends work with free sideloading;
+  automatic LAN broadcast discovery (`224.0.2.60:4445`) requires Apple's restricted
+  `com.apple.developer.networking.multicast` entitlement (intentionally omitted from
+  `ios/Entitlements.plist`).
+* **Optional future iOS integrations:** `CoreHaptics` tactile feedback, `UIPasteboard` native
+  clipboard (deferred in Wave 4A to keep `horizon-client-input` pure-Rust & `#![forbid(unsafe_code)]`),
+  MFi/Bluetooth controller support (`controllers` feature), and pure-Rust preparation (#1750).
+* **App Store:** apps that run user-supplied game data are fine; apps that download executable code
   are not. Distribute via TestFlight / AltStore / SideStore / Sideloadly / TrollStore first.

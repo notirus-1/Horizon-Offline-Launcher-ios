@@ -341,6 +341,8 @@ fn peak_ram_mb() -> u32 {
                     .parse::<u64>()
                     .ok()
             })
+    } else if cfg!(target_os = "ios") {
+        horizon_threads::ios_platform::task_memory_bytes().map(|(cur, peak)| peak.max(cur) / 1024)
     } else {
         None
     };

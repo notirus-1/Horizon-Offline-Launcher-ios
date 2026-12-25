@@ -10,7 +10,11 @@ on:
       - 'ios/**'
       - 'tools/ios/**'
       - '.github/workflows/ios-check.yaml'
-      - 'crates/horizon-client*/**'
+      - 'crates/horizon-client/**'
+      - 'crates/horizon-client-lib/**'
+      - 'crates/horizon-client-core/**'
+      - 'crates/horizon-client-input/**'
+      - 'crates/horizon-client-render/**'
       - 'crates/horizon-hdr/**'
       - 'crates/horizon-threads/**'
 
@@ -23,6 +27,7 @@ concurrency:
 
 env:
   HORIZON_TELEMETRY_URL: "off"
+  IPHONEOS_DEPLOYMENT_TARGET: "15.0"
 
 jobs:
   ios-check:
@@ -60,7 +65,9 @@ jobs:
           export XDG_CONFIG_HOME="$scratch/config"
           export HORIZON_NO_AUDIO=1
           export HORIZON_LAUNCHER_NO_SELF_UPDATE=1
+          cargo test -p horizon-threads --lib
           cargo test -p horizon-client-input --lib
+          cargo test -p horizon-client-render --lib --no-default-features --features audio -- hud::tests::ios_auto_gui_scale settings::tests extras::tests options_ui::tests::touch_settings graphics_ui::tests
           cargo test -p horizon-client-lib --lib --no-default-features --features audio,friends -- touch no_resources
           cargo test -p horizon-client --lib --no-default-features --features audio,friends -- ios
       - name: Build and package iOS device IPA

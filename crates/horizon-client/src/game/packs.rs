@@ -34,12 +34,23 @@ mod folder;
 
 /// `Util.getPlatform().openPath`: the system file manager on the folder.
 pub fn open_folder(dir: &Path) {
+    if cfg!(target_os = "ios") {
+        log::info!(
+            "Horizon: browse {} in the iOS Files app (On My iPhone > Horizon)",
+            dir.display()
+        );
+        return;
+    }
     if let Err(e) = folder::command(dir).and_then(|mut command| command.spawn()) {
         log::warn!("Horizon: could not open {}: {e}", dir.display());
     }
 }
 /// `Util.getPlatform().openUri`: the system browser on the link.
 pub fn open_uri(uri: &str) {
+    if cfg!(target_os = "ios") {
+        log::info!("Horizon: opening external links is not supported on iOS ({uri})");
+        return;
+    }
     // URLs need Windows' registered protocol handler, not Explorer's path
     // handling. ShellExecute also preserves the URL as one Unicode value,
     // without interpolating its query string into a command interpreter.

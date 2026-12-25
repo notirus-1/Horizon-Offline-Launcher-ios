@@ -259,6 +259,19 @@ pub fn main_with(mods: crate::mod_api::Mods) {
         log::warn!("Native sound hook already installed; keeping the first callback");
     }
     raise_open_file_limit();
+    #[cfg(target_os = "ios")]
+    if !help {
+        let game_dir = crate::ios::game_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
+        let target = game_dir.join(crate::ios::default_resources());
+        match crate::ios::extract_resources_zip_in(&game_dir, &target) {
+            Ok(true) => log::info!(
+                "Horizon: extracted prepared resources archive into {}",
+                target.display()
+            ),
+            Ok(false) => {}
+            Err(e) => log::warn!("Horizon: could not extract resources archive: {e}"),
+        }
+    }
     if let Err(error) = game::run_with() {
         // A bad command line is the caller's mistake, not a crash: no report.
         let usage = error.is::<game::UsageError>();

@@ -1618,18 +1618,35 @@ pub struct EndPortalFill {
 pub fn rgba(r: u8, g: u8, b: u8, a: u8) -> u32 {
     u32::from(a) << 24 | u32::from(b) << 16 | u32::from(g) << 8 | u32::from(r)
 }
+/// Maximum automatic GUI scale on iOS so the hotbar and `[...]` inventory button leave clear
+/// room for left/right touch controls on high-resolution iPhones and iPads.
+const IOS_MAX_AUTO_GUI_SCALE: u32 = 4;
+
+/// `Window.calculateScale`: the largest integer scale keeping >= 320x240 GUI pixels, capped by
+/// `limit` (`0` = auto). On iOS, automatic scaling caps at [`IOS_MAX_AUTO_GUI_SCALE`] while
+/// explicit non-zero player choices remain honored up to the framebuffer's 320x240 ceiling.
+pub fn auto_scale_for(window: [u32; 2], limit: u32, ios: bool) -> u32 {
+    let effective_limit = if ios && limit == 0 {
+        IOS_MAX_AUTO_GUI_SCALE
+    } else {
+        limit
+    };
+    let mut scale = 1;
+    while (effective_limit == 0 || scale < effective_limit)
+        && window[0] / (scale + 1) >= 320
+        && window[1] / (scale + 1) >= 240
+    {
+        scale += 1;
+    }
+    scale
+}
+
 impl HudBatch {
     /// Window.calculateScale: the largest scale keeping >= 320x240 GUI pixels,
     /// capped by the GUI Scale option (0 = auto).
     pub fn new(window: [u32; 2]) -> Self {
         let limit = GUI_SCALE.load(std::sync::atomic::Ordering::Relaxed);
-        let mut scale = 1;
-        while (limit == 0 || scale < limit)
-            && window[0] / (scale + 1) >= 320
-            && window[1] / (scale + 1) >= 240
-        {
-            scale += 1;
-        }
+        let scale = auto_scale_for(window, limit, cfg!(target_os = "ios"));
         Self {
             vertices: Vec::new(),
             scale: scale as f32,
@@ -4437,5 +4454,28 @@ texture=wide",
                 );
             }
         }
+    }
+
+    #[test]
+    fn ios_auto_gui_scale_caps_for_touch_clearance_while_desktop_is_unchanged() {
+        // Real iOS landscape resolutions with limit == 0 (auto):
+        // iPhone SE (1334x750), iPhone 13/14 (2532x1170), iPhone 15PM (2796x1290),
+        // iPad Air (2360x1640), iPad Pro 12.9" (2732x2048).
+        assert_eq!(auto_scale_for([1334, 750], 0, true), 3);
+        assert_eq!(auto_scale_for([2532, 1170], 0, true), 4);
+        assert_eq!(auto_scale_for([2796, 1290], 0, true), 4);
+        assert_eq!(auto_scale_for([2360, 1640], 0, true), 4);
+        assert_eq!(auto_scale_for([2732, 2048], 0, true), 4);
+        // Explicit player scale choices remain honored on iOS.
+        assert_eq!(auto_scale_for([2732, 2048], 6, true), 6);
+        assert_eq!(auto_scale_for([2732, 2048], 2, true), 2);
+        // Desktop auto scaling keeps vanilla's uncapped 320x240 rule.
+        assert_eq!(auto_scale_for([1334, 750], 0, false), 3);
+        assert_eq!(auto_scale_for([2796, 1290], 0, false), 5);
+        assert_eq!(auto_scale_for([2360, 1640], 0, false), 6);
+        assert_eq!(auto_scale_for([2732, 2048], 0, false), 8);
+        assert_eq!(auto_scale_for([1280, 720], 0, false), 3);
+        assert_eq!(auto_scale_for([1920, 1080], 0, false), 4);
+        assert_eq!(auto_scale_for([2560, 1440], 0, false), 6);
     }
 }

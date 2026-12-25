@@ -92,6 +92,8 @@ pub fn minecraft_dir() -> PathBuf {
     }
     if cfg!(target_os = "macos") {
         home().join("Library/Application Support/minecraft")
+    } else if cfg!(target_os = "ios") {
+        home().join("Documents")
     } else if cfg!(windows) {
         std::env::var_os("APPDATA")
             .map_or_else(home, PathBuf::from)

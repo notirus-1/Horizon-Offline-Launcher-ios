@@ -5,6 +5,7 @@
 #[cfg(target_os = "windows")]
 pub mod boot_paint;
 pub mod heap_census;
+pub mod ios_platform;
 pub mod jobs;
 pub mod process_memory;
 
@@ -12,6 +13,12 @@ use std::sync::{
     OnceLock,
     atomic::{AtomicBool, Ordering},
 };
+
+/// Upper bound on automatic worker threads on iOS so per-thread mimalloc arenas and chunk
+/// generation buffers stay clear of Jetsam's ~2–3 GB app memory limit.
+const IOS_MAX_WORKERS: usize = 4;
+/// Upper bound on automatic chunk workers on iOS (`default_workers`).
+const IOS_MAX_DEFAULT_WORKERS: usize = 2;
 
 /// The worker threads the machine offers this process: `available_parallelism`'s
 /// answer (its share of the cores — CPU affinity, a container's quota), resolved
@@ -24,8 +31,21 @@ use std::sync::{
 pub fn worker_count() -> usize {
     static COUNT: OnceLock<usize> = OnceLock::new();
     *COUNT.get_or_init(|| {
-        parse_worker_count(std::env::var("HORIZON_WORKER_THREADS").ok())
-            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()))
+        worker_count_for(
+            std::env::var("HORIZON_WORKER_THREADS").ok(),
+            std::thread::available_parallelism().map_or(1, |n| n.get()),
+            cfg!(target_os = "ios"),
+        )
+    })
+}
+
+fn worker_count_for(override_val: Option<String>, machine: usize, ios: bool) -> usize {
+    parse_worker_count(override_val).unwrap_or_else(|| {
+        if ios {
+            machine.min(IOS_MAX_WORKERS)
+        } else {
+            machine
+        }
     })
 }
 
@@ -36,7 +56,20 @@ pub fn worker_count() -> usize {
 /// a base M4 (4 performance and 6 efficiency cores) a fast flight's p99 frame went from
 /// 20 ms with 9 workers to 7 ms with 3 (#11294).
 pub fn default_workers() -> usize {
-    workers_for(worker_count(), performance_cores)
+    default_workers_for(worker_count(), performance_cores, cfg!(target_os = "ios"))
+}
+
+fn default_workers_for(
+    cores: usize,
+    performance: impl FnOnce() -> Option<usize>,
+    ios: bool,
+) -> usize {
+    let workers = workers_for(cores, performance);
+    if ios {
+        workers.min(IOS_MAX_DEFAULT_WORKERS)
+    } else {
+        workers
+    }
 }
 
 /// [`default_workers`] for `cores` cores, of which `performance` (asked only here, the
@@ -594,6 +627,23 @@ mod tests {
         ] {
             assert_eq!(super::parse_worker_count(value.map(String::from)), parsed);
         }
+    }
+
+    /// iOS caps automatic pool counts for Jetsam safety while honoring explicit env overrides.
+    #[test]
+    fn ios_caps_worker_counts_while_honoring_env_override() {
+        // iPhone (6 cores) and M-series iPad (10 cores) cap worker_count at 4 on iOS.
+        assert_eq!(super::worker_count_for(None, 6, true), 4);
+        assert_eq!(super::worker_count_for(None, 10, true), 4);
+        assert_eq!(super::worker_count_for(None, 2, true), 2);
+        // Desktop keeps all cores.
+        assert_eq!(super::worker_count_for(None, 10, false), 10);
+        // Explicit HORIZON_WORKER_THREADS override still wins on iOS.
+        assert_eq!(super::worker_count_for(Some("6".into()), 10, true), 6);
+        // Chunk worker pool caps at 2 on iOS (1 on 2-P-core iPhone, 2 on 4-P-core iPad).
+        assert_eq!(super::default_workers_for(4, || Some(2), true), 1);
+        assert_eq!(super::default_workers_for(4, || Some(4), true), 2);
+        assert_eq!(super::default_workers_for(10, || Some(4), false), 3);
     }
 
     /// After it, this process's standard output is no longer handed to the processes it starts.

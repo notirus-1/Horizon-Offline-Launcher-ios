@@ -99,8 +99,11 @@ to be re-signed and installed by sideloading tools:
   To build only the unpacked `.app` bundle (for Xcode **Window → Devices and Simulators** or
   `xcrun devicectl`), run `tools/ios/build.sh device --profile release`.
 
-`tools/ios/build.sh` also accepts `--profile dev` (debug build), `--out DIR` (or `OUT_DIR`), and
-`VERSION=X.Y.Z` to override the bundle version read from `crates/horizon-client/Cargo.toml`.
+`tools/ios/build.sh` also accepts `--profile dev` (debug build), `--out DIR` (or `OUT_DIR`),
+`--system-allocator` (build with the iOS system allocator instead of `mimalloc`), `VERSION=X.Y.Z`
+(override the bundle version read from `crates/horizon-client/Cargo.toml`), and
+`IPHONEOS_DEPLOYMENT_TARGET` (defaults to `15.0`, matching `MinimumOSVersion` in `ios/Info.plist`,
+so C dependencies target iOS 15.0 rather than the latest Xcode SDK).
 
 ## 3. Copy `horizon-client/26.3` onto your device
 
@@ -110,21 +113,29 @@ Horizon enables `UIFileSharingEnabled` and `LSSupportsOpeningDocumentsInPlace`, 
 
 1. Launch **Horizon** once so iOS registers its Files folder. If resources are not present yet,
    Horizon shows a notice pointing to `Files > On My iPhone > Horizon`.
-2. Copy the `horizon-client` folder containing `26.3/` into **`Files > On My iPhone > Horizon`**:
-   - **Finder (macOS) / Apple Devices (Windows):** connect your device over USB, select it in
-     Finder, open the **Files** tab, expand **Horizon**, and drag `horizon-client` (with `26.3/`
-     inside) into it.
-   - **Files app (AirDrop / iCloud Drive / external drive):** transfer `horizon-client` (or a zip
-     archive of it) to your device and move or extract it into **On My iPhone → Horizon**.
+2. Copy your prepared `26.3` resources into **`Files > On My iPhone > Horizon`** using either a
+   `.zip` archive (recommended over AirDrop / iCloud Drive — far faster than transferring tens of
+   thousands of loose files) or the unpacked folder:
+   - **Recommended — `.zip` auto-import (Files app / AirDrop / iCloud Drive / Finder):** zip your
+     prepared `26.3` folder on desktop (archives with `horizon-resources.json` at the root, inside
+     `26.3/`, or inside `horizon-client/26.3/` are all recognized) and drop the `.zip` into
+     **`Files > On My iPhone > Horizon`**. On launch — or when you switch back to Horizon from the
+     Files app (or tap **Check again**) — Horizon automatically extracts the archive into
+     `horizon-client/26.3/`, verifies `horizon-resources.json`, deletes the consumed `.zip` to save
+     device storage, and continues loading without requiring a force-quit.
+   - **Direct folder copy — Finder (macOS) / Apple Devices (Windows):** connect your device over
+     USB, select it in Finder, open the **Files** tab, expand **Horizon**, and drag the
+     `horizon-client` folder (with `26.3/` inside) into it.
 
 The resulting layout inside the app's sandbox is:
 
 ```text
 Files > On My iPhone > Horizon/
   horizon-client/
-    26.3/          # prepared resources copied from desktop
+    26.3/          # prepared resources copied or auto-extracted from .zip
   saves/           # worlds (created by Horizon)
-  options.txt      # settings (created by Horizon)
+  options.txt      # vanilla settings (created by Horizon)
+  horizon-extras.txt  # Horizon touch & extra settings (created by Horizon)
 ```
 
 Logs and crash reports are written to `Library/Application Support/horizon/` inside the app
@@ -196,8 +207,31 @@ Centered translucent pills along the top edge:
   - Drag to scroll scrollable screens.
 - Tap the top-right **`[✕]`** button to close the current menu or container (`Esc`).
 
+### Touch Settings
+
+Customize touch controls in-game under **Options → Controls → Touch Settings…** (saved in
+`horizon-extras.txt`, keeping vanilla `options.txt` clean):
+
+- **Control Style:** switch between **Modern Joystick** (default) and **Classic 5-Button D-Pad**
+  (also synced with the top-bar style switcher).
+- **Button Size:** scale the touch controls (`75%`–`150%`, default `100%`).
+- **Touch Sensitivity:** adjust touch camera look speed (`0.5×`–`2.0×`, default `1.0×`).
+- **Opacity:** adjust touch HUD translucency.
+- **Swap Jump & Sneak:** swap the Jump and Sneak button positions in the action cluster.
+
+On iOS, **Auto-Jump** also defaults to **On** for comfortable touch movement (adjustable under
+**Options → Controls**).
+
 ## 5. Known limitations and troubleshooting
 
+- **Local network & LAN multiplayer:** `ios/Info.plist` includes `NSLocalNetworkUsageDescription`,
+  so iOS prompts once for Local Network permission. **Direct IP connections** (**Multiplayer →
+  Direct Connection / Add Server**) and **Play with Friends** work out-of-the-box with free Apple
+  ID sideloading (AltStore / SideStore / Sideloadly). Automatic **LAN broadcast discovery**
+  (`224.0.2.60:4445`) requires Apple's restricted `com.apple.developer.networking.multicast`
+  entitlement, which is intentionally omitted from `ios/Entitlements.plist` so free Apple ID
+  sideloading continues to work. To use LAN auto-discovery on iOS, sign with a paid Apple Developer
+  profile that enables multicast networking; otherwise connect using the host's local IP and port.
 - **Jetsam memory limit and Increased Memory Limit entitlement:** iOS terminates apps (Jetsam)
   that exceed roughly 1.5–3 GB of memory, depending on device RAM. `ios/Entitlements.plist`
   requests `com.apple.developer.kernel.increased-memory-limit`, which raises the ceiling when
@@ -213,10 +247,12 @@ Centered translucent pills along the top edge:
   flushes the active singleplayer world save to disk; on resume, it resumes rendering (with `wgpu`
   reconfiguring or recreating the swapchain if it was lost). Still, pause and let saving finish
   before force-closing the app.
-- **Resources missing screen on launch:** double-check that the path is exactly
-  `Files > On My iPhone > Horizon > horizon-client > 26.3` (not nested inside an extra `Horizon/`
-  or `26.3/` folder, and not inside a hidden `.local/` dot-folder, which the Files app hides).
-  Verify your desktop copy with `horizon-prepare --check` before transferring.
+- **Resources missing screen on launch:** drop a `.zip` of your prepared `26.3` folder into
+  `Files > On My iPhone > Horizon` and switch back to Horizon (or tap **Check again**), or verify
+  that the unpacked folder sits directly at `Files > On My iPhone > Horizon > horizon-client > 26.3`
+  (not nested inside an extra `Horizon/` or `26.3/` folder, and not inside a hidden `.local/`
+  dot-folder, which the Files app hides). Verify your desktop copy with `horizon-prepare --check`
+  before transferring.
 - **Feature scope on iOS:** `tools/ios/build.sh` builds with `--no-default-features --features
   audio,friends` (Metal renderer, audio, and Play with Friends enabled; desktop-only features
   such as `discord`, `heartbeat`, `controllers`, native mods, and WASM JIT mod execution are
@@ -224,5 +260,6 @@ Centered translucent pills along the top edge:
 - **Display and orientation:** `ios/Info.plist` locks Horizon to landscape (`LandscapeLeft` /
   `LandscapeRight`), enables full native Retina resolution via `UILaunchScreen`, hides the status
   bar, and enables 120 Hz ProMotion via `CADisableMinimumFrameDurationOnPhone`.
-- **Allocator troubleshooting (developers):** if you investigate memory or stability issues on a
-  device, rebuild with `--features audio,friends,system-allocator` to bypass `mimalloc`.
+- **Allocator troubleshooting (developers):** if any iOS version encounters memory, Jetsam, or
+  TLS slot instability with `mimalloc`, pass `--system-allocator` to `tools/ios/build.sh` (which
+  adds `system-allocator` to `--features audio,friends`).

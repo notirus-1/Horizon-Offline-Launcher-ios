@@ -264,6 +264,8 @@ impl Game<'_> {
                     }
                 }
                 TouchOutput::SaveStyle(style) => {
+                    self.settings.extras.touch.style = style.into();
+                    self.settings.save(&Self::options_path());
                     horizon_client::touch::save_style(Path::new("."), style);
                 }
             }

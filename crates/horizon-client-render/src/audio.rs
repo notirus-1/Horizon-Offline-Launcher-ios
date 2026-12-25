@@ -874,7 +874,12 @@ fn card_fingerprint() -> Option<String> {
                 .join("\n"),
         )
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(target_os = "ios")]
+    {
+        // iOS routes audio through the single default AVAudioSession; avoid re-probing every poll.
+        Some("ios-default".into())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "ios")))]
     {
         None
     }

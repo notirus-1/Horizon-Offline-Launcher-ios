@@ -81,18 +81,28 @@ pub fn resident_bytes() -> Option<u64> {
     }
 }
 
+/// The memory this process holds in RAM, in bytes.
+#[cfg(target_os = "ios")]
+pub fn resident_bytes() -> Option<u64> {
+    crate::ios_platform::task_memory_bytes().map(|(resident, _)| resident)
+}
+
 /// The memory this process holds in RAM, in bytes: not known on this system.
 #[cfg(not(any(
     windows,
     target_os = "linux",
     target_os = "android",
-    target_os = "macos"
+    target_os = "macos",
+    target_os = "ios"
 )))]
 pub fn resident_bytes() -> Option<u64> {
     None
 }
 
-#[cfg(all(test, any(windows, target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    test,
+    any(windows, target_os = "linux", target_os = "macos", target_os = "ios")
+))]
 mod tests {
     use super::*;
 

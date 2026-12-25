@@ -1321,6 +1321,8 @@ pub enum Page {
     /// Horizon's controller settings and button binds.
     Controller,
     PadBinds,
+    /// Pocket Edition touch controls settings (`horizon-extras.txt`).
+    Touch,
     Extras,
     /// PvP & HUD (`pvp`): the extras a PvP player sets, on their own page.
     Pvp,
@@ -1345,6 +1347,75 @@ pub enum Page {
     /// (vanilla's `minecraft:audio/background_music` pools).
     Music,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TouchSlider {
+    ButtonScale,
+    Sensitivity,
+    Opacity,
+}
+impl TouchSlider {
+    fn caption(self) -> &'static str {
+        match self {
+            TouchSlider::ButtonScale => "horizon.options.touch.button_scale",
+            TouchSlider::Sensitivity => "horizon.options.touch.sensitivity",
+            TouchSlider::Opacity => "horizon.options.touch.opacity",
+        }
+    }
+    fn tooltip_key(self) -> &'static str {
+        match self {
+            TouchSlider::ButtonScale => "horizon.options.touch.button_scale.tooltip",
+            TouchSlider::Sensitivity => "horizon.options.touch.sensitivity.tooltip",
+            TouchSlider::Opacity => "horizon.options.touch.opacity.tooltip",
+        }
+    }
+    fn range(self) -> (f32, f32) {
+        use crate::extras::TouchSettings as T;
+        match self {
+            TouchSlider::ButtonScale => (T::BUTTON_SCALE_MIN, T::BUTTON_SCALE_MAX),
+            TouchSlider::Sensitivity => (T::SENSITIVITY_MIN, T::SENSITIVITY_MAX),
+            TouchSlider::Opacity => (T::OPACITY_MIN, T::OPACITY_MAX),
+        }
+    }
+    fn steps(self) -> u32 {
+        match self {
+            TouchSlider::ButtonScale => 15,
+            TouchSlider::Sensitivity => 30,
+            TouchSlider::Opacity => 15,
+        }
+    }
+    fn raw_value(self, t: &crate::extras::TouchSettings) -> f32 {
+        match self {
+            TouchSlider::ButtonScale => t.button_scale,
+            TouchSlider::Sensitivity => t.sensitivity,
+            TouchSlider::Opacity => t.opacity,
+        }
+    }
+    fn position(self, t: &crate::extras::TouchSettings) -> f32 {
+        let (min, max) = self.range();
+        ((self.raw_value(t) - min) / (max - min)).clamp(0.0, 1.0)
+    }
+    fn set(self, t: &mut crate::extras::TouchSettings, pos: f32) {
+        let (min, max) = self.range();
+        let steps = self.steps() as f32;
+        let snapped = (pos.clamp(0.0, 1.0) * steps).round() / steps;
+        let pct = ((min + snapped * (max - min)) * 100.0).round();
+        let val = (pct / 100.0).clamp(min, max);
+        match self {
+            TouchSlider::ButtonScale => t.button_scale = val,
+            TouchSlider::Sensitivity => t.sensitivity = val,
+            TouchSlider::Opacity => t.opacity = val,
+        }
+    }
+    fn step(self, t: &mut crate::extras::TouchSettings, forward: bool) {
+        let step = 1.0 / self.steps() as f32;
+        let cur = self.position(t);
+        let next = if forward { cur + step } else { cur - step };
+        self.set(t, next);
+    }
+    fn label(self, t: &crate::extras::TouchSettings) -> Text {
+        percent(self.caption(), self.raw_value(t))
+    }
+}
 #[derive(Clone, Debug, PartialEq)]
 enum Act {
     None,
@@ -1352,6 +1423,8 @@ enum Act {
     Done,
     Cycle(Opt),
     Extra(crate::extras::Item),
+    TouchStyle,
+    TouchSwapJumpSneak,
     Key(&'static str),
     ResetKey(&'static str),
     ResetKeys,
@@ -1398,6 +1471,11 @@ enum WKind {
         value: f32,
         opt: Opt,
     },
+    TouchSlider {
+        label: Text,
+        value: f32,
+        slider: TouchSlider,
+    },
     Text {
         text: Text,
         color: u32,
@@ -1426,6 +1504,7 @@ struct Widget {
 enum FocusId {
     Search,
     Slider(Opt),
+    TouchSlider(TouchSlider),
     Cycle(Opt),
     Act(Act),
     Lang(String),
@@ -1435,6 +1514,7 @@ enum FocusId {
 fn focus_id(i: usize, wd: &Widget) -> FocusId {
     match &wd.kind {
         WKind::Slider { opt, .. } => FocusId::Slider(*opt),
+        WKind::TouchSlider { slider, .. } => FocusId::TouchSlider(*slider),
         WKind::Button {
             act: Act::Cycle(opt),
             ..
@@ -1448,6 +1528,7 @@ fn focus_id(i: usize, wd: &Widget) -> FocusId {
 fn matches_focus(id: &FocusId, i: usize, wd: &Widget) -> bool {
     match (id, &wd.kind) {
         (FocusId::Slider(a), WKind::Slider { opt, .. }) => a == opt,
+        (FocusId::TouchSlider(a), WKind::TouchSlider { slider, .. }) => a == slider,
         (
             FocusId::Cycle(a),
             WKind::Button {
@@ -1575,6 +1656,7 @@ pub struct OptionsUi {
     pub stack: Vec<Page>,
     scroll: f32,
     pub(crate) dragging: Option<Opt>,
+    dragging_touch: Option<TouchSlider>,
     /// Shift is held during the click (it resets a shader pack option to its default).
     pub shift: bool,
     /// The pressed slider's own position (`AbstractSliderButton.value`) and
@@ -1687,6 +1769,7 @@ impl Default for OptionsUi {
             stack: vec![Page::Main],
             scroll: 0.0,
             dragging: None,
+            dragging_touch: None,
             shift: false,
             slider_value: None,
             scrollbar_drag_y: None,
@@ -1829,6 +1912,7 @@ fn horizon_page_tooltip(page: Page) -> Option<&'static str> {
         Page::Graphics => "horizon.pages.graphics.tooltip",
         Page::GraphicsAdvanced => "horizon.pages.graphics_advanced.tooltip",
         Page::Controller => "horizon.pages.controller.tooltip",
+        Page::Touch => "horizon.pages.touch.tooltip",
         Page::Extras => "horizon.pages.extras.tooltip",
         Page::Pvp => "horizon.pages.pvp.tooltip",
         Page::Agent => "horizon.pages.agent.tooltip",
@@ -1855,11 +1939,17 @@ enum Row {
 /// its narration's hint.
 fn tooltip_text(s: &Settings, wd: &Widget) -> Option<Text> {
     let WKind::Button { act, .. } = &wd.kind else {
-        let WKind::Slider { opt, .. } = &wd.kind else {
-            return None;
+        return match &wd.kind {
+            WKind::Slider { opt, .. } => {
+                let key = opt.tooltip_key(s);
+                lang::has(&key).then(|| tr(&key))
+            }
+            WKind::TouchSlider { slider, .. } => {
+                let key = slider.tooltip_key();
+                lang::has(key).then(|| tr(key))
+            }
+            _ => None,
         };
-        let key = opt.tooltip_key(s);
-        return lang::has(&key).then(|| tr(&key));
     };
     let mut tip = None;
     if let Act::Extra(item) = act {
@@ -1876,6 +1966,8 @@ fn tooltip_text(s: &Settings, wd: &Widget) -> Option<Text> {
         Act::Push(Page::Accessibility) => Some("options.accessibility.tooltip".into()),
         Act::PvpPreset => Some("horizon.pvp.preset.tooltip".into()),
         Act::HudEditor => Some("horizon.pvp.editor.tooltip".into()),
+        Act::TouchStyle => Some("horizon.options.touch.style.tooltip".into()),
+        Act::TouchSwapJumpSneak => Some("horizon.options.touch.swap_jump_sneak.tooltip".into()),
         _ => None,
     };
     if let Some(key) = key.filter(|key| lang::has(key)) {
@@ -2384,6 +2476,7 @@ impl OptionsUi {
                 "options.videoTitle"
             }
             Page::Controller | Page::PadBinds => "horizon.pages.controller",
+            Page::Touch => "horizon.pages.touch",
             Page::Extras => "horizon.pages.extras",
             Page::Pvp => "horizon.pages.pvp",
             Page::Credits => "credits_and_attribution.screen.title",
@@ -2911,7 +3004,7 @@ impl OptionsUi {
                 )];
                 let controls = vanilla_control_options();
                 rows.extend(pairs(&controls));
-                // Horizon's controller page, after vanilla's rows.
+                // Horizon's controller and touch pages, after vanilla's rows.
                 rows.push(Row::Buttons(
                     button(
                         0.0,
@@ -2922,7 +3015,64 @@ impl OptionsUi {
                     ),
                     None,
                 ));
+                rows.push(Row::Buttons(
+                    button(
+                        0.0,
+                        0.0,
+                        310.0,
+                        tr("horizon.pages.open.touch"),
+                        Act::Push(Page::Touch),
+                    ),
+                    None,
+                ));
                 self.filter_option_rows(rows)
+            }
+            Page::Touch => {
+                let touch = &s.extras.touch;
+                let style_value = tr(match touch.style {
+                    crate::extras::TouchLayoutStyle::Joystick => {
+                        "horizon.options.touch.style.joystick"
+                    }
+                    crate::extras::TouchLayoutStyle::Dpad => "horizon.options.touch.style.dpad",
+                });
+                let style_btn = button(
+                    0.0,
+                    0.0,
+                    150.0,
+                    generic("horizon.options.touch.style", style_value),
+                    Act::TouchStyle,
+                );
+                let swap_btn = button(
+                    0.0,
+                    0.0,
+                    150.0,
+                    generic(
+                        "horizon.options.touch.swap_jump_sneak",
+                        on_off(touch.swap_jump_sneak),
+                    ),
+                    Act::TouchSwapJumpSneak,
+                );
+                let slider = |kind: TouchSlider, w: f32| Widget {
+                    x: 0.0,
+                    y: 0.0,
+                    w,
+                    h: 20.0,
+                    kind: WKind::TouchSlider {
+                        label: kind.label(touch),
+                        value: kind.position(touch),
+                        slider: kind,
+                    },
+                    list: true,
+                    row: 0,
+                };
+                vec![
+                    Row::Buttons(style_btn, Some(swap_btn)),
+                    Row::Buttons(
+                        slider(TouchSlider::ButtonScale, 150.0),
+                        Some(slider(TouchSlider::Sensitivity, 150.0)),
+                    ),
+                    Row::Buttons(slider(TouchSlider::Opacity, 310.0), None),
+                ]
             }
             Page::Mouse => pairs(MOUSE_OPTIONS),
             Page::Chat => pairs(&[
@@ -3798,6 +3948,30 @@ impl OptionsUi {
                         narrate_widget(n, s, wd, hover, list_key, framebuffer);
                     });
                 }
+                WKind::TouchSlider {
+                    label,
+                    value,
+                    slider,
+                } => {
+                    let dragging = self.dragging_touch == Some(*slider);
+                    ui::slider_ext(
+                        batch,
+                        atlas,
+                        wd.x,
+                        wd.y,
+                        wd.w,
+                        label,
+                        *value,
+                        hover || dragging,
+                        is_focused,
+                        self.can_change_value && is_focused,
+                        true,
+                        dragging,
+                    );
+                    crate::widgets::last_narratable(|n| {
+                        narrate_widget(n, s, wd, hover, list_key, framebuffer);
+                    });
+                }
                 WKind::Text {
                     text,
                     color,
@@ -4159,6 +4333,15 @@ impl OptionsUi {
                 self.slider_value = Some((opt, v, Instant::now()));
                 drag_slider(opt, s, v, &mut events);
             }
+            if let Some(slider) = self.dragging_touch
+                && let Some(wd) = widgets.iter().find(
+                    |wd| matches!(&wd.kind, WKind::TouchSlider { slider: k, .. } if *k == slider),
+                )
+            {
+                let v = ui::slider_value(wd.x, wd.w, x);
+                slider.set(&mut s.extras.touch, v);
+                events.push(Event::SliderDrag);
+            }
             return events;
         }
         // Key Binds: a mouse button pressed while waiting binds it.
@@ -4225,6 +4408,14 @@ impl OptionsUi {
                                 item.cycle(&mut s.extras, self.shift);
                                 events.push(Event::Changed);
                             }
+                        }
+                        Act::TouchStyle => {
+                            s.extras.touch.style = s.extras.touch.style.toggle();
+                            events.push(Event::Changed);
+                        }
+                        Act::TouchSwapJumpSneak => {
+                            s.extras.touch.swap_jump_sneak = !s.extras.touch.swap_jump_sneak;
+                            events.push(Event::Changed);
                         }
                         Act::PlayMusicTrack(event, track) => {
                             events.push(Event::PlayMusicTrack(event, track));
@@ -4297,6 +4488,13 @@ impl OptionsUi {
                     self.slider_value = Some((opt, v, Instant::now()));
                     drag_slider(opt, s, v, &mut events);
                 }
+                WKind::TouchSlider { slider, .. } => {
+                    self.can_change_value = true;
+                    self.dragging_touch = Some(slider);
+                    let v = ui::slider_value(wd.x, wd.w, x);
+                    slider.set(&mut s.extras.touch, v);
+                    events.push(Event::SliderDrag);
+                }
                 WKind::LanguageRow { code, .. } => {
                     self.can_change_value = false;
                     if self.language_choice.as_deref() == Some(code.as_str()) {
@@ -4326,7 +4524,7 @@ impl OptionsUi {
         }
         // AbstractSliderButton suppresses the press sound and plays once on
         // release, even if the pointer has left the widget or its value stayed.
-        let slider = self.dragging.take().is_some();
+        let slider = self.dragging.take().is_some() | self.dragging_touch.take().is_some();
         let (shader_slider, shader_pack) = self.shader.release();
         let shell_slider = self.shell_mut().is_some_and(|shell| shell.release());
         let graphics_slider =
@@ -4453,6 +4651,10 @@ impl OptionsUi {
                         .find(|wd| matches!(&wd.kind, WKind::Slider { opt: o, .. } if *o == opt))
                         .map_or(150.0, |wd| wd.w);
                     return self.step_slider_option(s, opt, amount > 0.0, width);
+                }
+                Some(FocusId::TouchSlider(slider)) => {
+                    slider.step(&mut s.extras.touch, amount > 0.0);
+                    return vec![Event::Changed];
                 }
                 Some(FocusId::Cycle(opt)) => {
                     let opt = *opt;
@@ -4977,6 +5179,7 @@ impl OptionsUi {
             match wd.kind {
                 WKind::Button { active: true, .. }
                 | WKind::Slider { .. }
+                | WKind::TouchSlider { .. }
                 | WKind::LanguageRow { .. } => {
                     focusables.push((focus_id(i, wd), [wd.x, wd.y, wd.w, wd.h], wd.list));
                 }
@@ -5012,7 +5215,7 @@ impl OptionsUi {
             let (next_id, rect, in_list) = &focusables[next_idx];
             self.focus = Some(next_id.clone());
             self.focus_from_keyboard = true;
-            self.can_change_value = matches!(next_id, FocusId::Slider(_));
+            self.can_change_value = matches!(next_id, FocusId::Slider(_) | FocusId::TouchSlider(_));
             if *in_list {
                 if rect[1] < top {
                     self.scroll -= (top - rect[1]) + 4.0;
@@ -5036,6 +5239,12 @@ impl OptionsUi {
                     .find(|wd| matches!(wd.kind, WKind::Slider { opt: o, .. } if o == opt))
                     .map_or(150.0, |wd| wd.w);
                 return self.step_slider_option(s, opt, forward, width);
+            }
+            if let Some(FocusId::TouchSlider(slider)) = self.focus
+                && self.can_change_value
+            {
+                slider.step(&mut s.extras.touch, forward);
+                return vec![Event::Changed];
             }
             // Otherwise, navigate horizontally using 2D focus stepping
             if let Some(fid) = &self.focus {
@@ -5114,7 +5323,7 @@ impl OptionsUi {
         // 4. Enter / Space selection keys
         if matches!(key, K::Enter | K::NumpadEnter | K::Space) {
             match &self.focus {
-                Some(FocusId::Slider(_)) => {
+                Some(FocusId::Slider(_) | FocusId::TouchSlider(_)) => {
                     self.can_change_value = !self.can_change_value;
                     return Vec::new();
                 }
@@ -5161,6 +5370,14 @@ impl OptionsUi {
                                 item.cycle(&mut s.extras, shift);
                                 events.push(Event::Changed);
                             }
+                        }
+                        Act::TouchStyle => {
+                            s.extras.touch.style = s.extras.touch.style.toggle();
+                            events.push(Event::Changed);
+                        }
+                        Act::TouchSwapJumpSneak => {
+                            s.extras.touch.swap_jump_sneak = !s.extras.touch.swap_jump_sneak;
+                            events.push(Event::Changed);
                         }
                         Act::PlayMusicTrack(event, track) => {
                             events.push(Event::PlayMusicTrack(event, track));
@@ -5688,6 +5905,7 @@ mod tests {
                     match w.kind {
                         WKind::Button { label: t, .. }
                         | WKind::Slider { label: t, .. }
+                        | WKind::TouchSlider { label: t, .. }
                         | WKind::Text { text: t, .. } => texts.push(t.plain()),
                         _ => {}
                     }
@@ -7560,8 +7778,8 @@ mod tests {
                     Opt::GraphicsBackend => "graphics-api".to_owned(),
                     o => format!("{o:?}"),
                 };
-                // macOS has one graphics API: the graphics screen leaves the row out.
-                if id == "graphics-api" && cfg!(target_os = "macos") {
+                // Apple platforms (macOS and iOS) have one graphics API: the graphics screen leaves the row out.
+                if id == "graphics-api" && cfg!(target_vendor = "apple") {
                     continue;
                 }
                 assert!(
@@ -8335,5 +8553,148 @@ mod tests {
         ui.click(&mut s, &atlas, px, py, size, [854, 480], false, false);
         assert_eq!(s.particles, 0);
         ui.shift = false;
+    }
+
+    #[test]
+    fn touch_settings_page_opens_from_controls_and_edits_all_controls() {
+        use crate::extras::TouchLayoutStyle;
+        use winit::keyboard::KeyCode;
+
+        let atlas = atlas();
+        let mut s = Settings::default();
+        let mut ui = OptionsUi::default();
+        let size = (480.0, 400.0);
+        ui.show(Page::Controls);
+
+        // Touch Settings... appears below Controller Settings... on Controls.
+        let (controls_widgets, ..) = ui.layout(&s, size.0, size.1);
+        let controller_y = controls_widgets
+            .iter()
+            .find(|w| {
+                matches!(
+                    w.kind,
+                    WKind::Button {
+                        act: Act::Push(Page::Controller),
+                        ..
+                    }
+                )
+            })
+            .expect("Controller Settings button")
+            .y;
+        let touch_btn = controls_widgets
+            .iter()
+            .find(|w| {
+                matches!(
+                    w.kind,
+                    WKind::Button {
+                        act: Act::Push(Page::Touch),
+                        ..
+                    }
+                )
+            })
+            .expect("Touch Settings button");
+        assert!(touch_btn.y > controller_y);
+
+        // Clicking Touch Settings... opens Page::Touch.
+        let (tx, ty) = (touch_btn.x + touch_btn.w * 0.5, touch_btn.y + 10.0);
+        ui.click(&mut s, &atlas, tx, ty, size, [960, 800], false, false);
+        assert_eq!(ui.page(), Page::Touch);
+
+        // Toggle Control Style and Swap Jump & Sneak.
+        let (touch_widgets, ..) = ui.layout(&s, size.0, size.1);
+        let style_btn = touch_widgets
+            .iter()
+            .find(|w| {
+                matches!(
+                    w.kind,
+                    WKind::Button {
+                        act: Act::TouchStyle,
+                        ..
+                    }
+                )
+            })
+            .expect("Control Style button");
+        let ev = ui.click(
+            &mut s,
+            &atlas,
+            style_btn.x + 10.0,
+            style_btn.y + 10.0,
+            size,
+            [960, 800],
+            false,
+            false,
+        );
+        assert!(ev.contains(&Event::Changed));
+        assert_eq!(s.extras.touch.style, TouchLayoutStyle::Dpad);
+
+        let swap_btn = touch_widgets
+            .iter()
+            .find(|w| {
+                matches!(
+                    w.kind,
+                    WKind::Button {
+                        act: Act::TouchSwapJumpSneak,
+                        ..
+                    }
+                )
+            })
+            .expect("Swap Jump & Sneak button");
+        let ev = ui.click(
+            &mut s,
+            &atlas,
+            swap_btn.x + 10.0,
+            swap_btn.y + 10.0,
+            size,
+            [960, 800],
+            false,
+            false,
+        );
+        assert!(ev.contains(&Event::Changed));
+        assert!(s.extras.touch.swap_jump_sneak);
+
+        // Drag Button Size, Touch Sensitivity, and Opacity sliders to their max ends.
+        for kind in [
+            TouchSlider::ButtonScale,
+            TouchSlider::Sensitivity,
+            TouchSlider::Opacity,
+        ] {
+            let (widgets, ..) = ui.layout(&s, size.0, size.1);
+            let sw = widgets
+                .iter()
+                .find(|w| matches!(w.kind, WKind::TouchSlider { slider, .. } if slider == kind))
+                .expect("touch slider");
+            let ev_down = ui.click(
+                &mut s,
+                &atlas,
+                sw.x + sw.w - 1.0,
+                sw.y + 10.0,
+                size,
+                [960, 800],
+                false,
+                false,
+            );
+            assert!(ev_down.contains(&Event::SliderDrag));
+            let ev_up = ui.release();
+            assert!(ev_up.contains(&Event::Changed));
+        }
+        assert_eq!(
+            s.extras.touch.button_scale,
+            crate::extras::TouchSettings::BUTTON_SCALE_MAX
+        );
+        assert_eq!(
+            s.extras.touch.sensitivity,
+            crate::extras::TouchSettings::SENSITIVITY_MAX
+        );
+        assert_eq!(
+            s.extras.touch.opacity,
+            crate::extras::TouchSettings::OPACITY_MAX
+        );
+
+        // Keyboard stepping adjusts focused TouchSlider.
+        ui.focus = Some(FocusId::TouchSlider(TouchSlider::ButtonScale));
+        ui.can_change_value = true;
+        let step_ev = ui.key(&mut s, &atlas, KeyCode::ArrowLeft, None);
+        assert!(step_ev.contains(&Event::Changed));
+        assert!(s.extras.touch.button_scale < crate::extras::TouchSettings::BUTTON_SCALE_MAX);
     }
 }

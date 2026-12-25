@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds and packages Horizon (horizon-client) as an iOS Horizon.app bundle and optional .ipa.
 #
-#   tools/ios/build.sh [sim|device|ipa] [--profile fast|release|dev] [--install] [--out DIR]
+#   tools/ios/build.sh [sim|device|ipa] [--profile fast|release|dev] [--install] [--out DIR] [--system-allocator]
 #
 # Modes:
 #   ipa     Build for aarch64-apple-ios, assemble Horizon.app, and package Horizon-iOS.ipa (default).
@@ -12,13 +12,15 @@
 #   --profile fast|release|dev   Cargo profile (default: fast).
 #   --install                    In sim mode, install and launch Horizon.app on the booted Simulator.
 #   --out DIR                    Output directory (default: $OUT_DIR or target/ios).
+#   --system-allocator           Build with the system allocator instead of mimalloc (iOS TLS/Jetsam fallback).
 #   -h, --help                   Show this usage message.
 #
 # Environment:
-#   VERSION            Override CFBundleShortVersionString / CFBundleVersion (default: Cargo.toml).
-#   OUT_DIR            Default output directory when --out is not passed.
-#   IOS_SIGN_IDENTITY  Code-signing identity for device/ipa builds (applies ios/Entitlements.plist).
-#                      When unset, Horizon.app is ad-hoc signed for AltStore / SideStore / Sideloadly / TrollStore.
+#   VERSION                      Override CFBundleShortVersionString / CFBundleVersion (default: Cargo.toml).
+#   OUT_DIR                      Default output directory when --out is not passed.
+#   IPHONEOS_DEPLOYMENT_TARGET   Minimum iOS deployment target for Cargo/cc-rs (default: 15.0, matching Info.plist).
+#   IOS_SIGN_IDENTITY            Code-signing identity for device/ipa builds (applies ios/Entitlements.plist).
+#                                When unset, Horizon.app is ad-hoc signed for AltStore / SideStore / Sideloadly / TrollStore.
 #
 # Never bundles Mojang game jars or prepared resources; players copy horizon-client/26.3 into
 # Files > On My iPhone > Horizon on the device (see docs/ios.md).
@@ -29,7 +31,7 @@ repo=$(cd "$here/../.." && pwd)
 
 usage() {
   cat <<'EOF'
-Usage: tools/ios/build.sh [sim|device|ipa] [--profile fast|release|dev] [--install] [--out DIR]
+Usage: tools/ios/build.sh [sim|device|ipa] [--profile fast|release|dev] [--install] [--out DIR] [--system-allocator]
 
 Modes:
   ipa     Build for aarch64-apple-ios and create Horizon.app + Horizon-iOS.ipa (default)
@@ -40,6 +42,7 @@ Options:
   --profile fast|release|dev   Cargo build profile (default: fast)
   --install                    Install and launch in the booted iOS Simulator (sim mode only)
   --out DIR                    Output directory (default: $OUT_DIR or target/ios)
+  --system-allocator           Use the iOS system allocator instead of mimalloc
   -h, --help                   Show this help text
 EOF
 }
@@ -48,6 +51,7 @@ mode="ipa"
 mode_set=0
 profile="fast"
 install=0
+system_allocator=0
 out="${OUT_DIR:-$repo/target/ios}"
 
 while [[ $# -gt 0 ]]; do
@@ -75,6 +79,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --install)
       install=1
+      shift
+      ;;
+    --system-allocator)
+      system_allocator=1
       shift
       ;;
     --out)
@@ -164,6 +172,16 @@ fi
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 
+cargo_features="audio,friends"
+if [[ "$system_allocator" -eq 1 ]]; then
+  cargo_features="${cargo_features},system-allocator"
+fi
+
+# Match ios/Info.plist MinimumOSVersion (15.0) so C dependencies (libmimalloc-sys, ring) do not
+# stamp LC_BUILD_VERSION minos with the latest Xcode SDK. Keep SDKROOT unset so cc-rs
+# auto-detects iphoneos vs iphonesimulator for the chosen Rust target.
+export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-15.0}"
+
 if [[ -n "${CARGO_TARGET_DIR:-}" ]]; then
   case "$CARGO_TARGET_DIR" in
     /*) target_dir="$CARGO_TARGET_DIR" ;;
@@ -177,7 +195,7 @@ if [[ -n "${CARGO_TARGET_DIR:-}" ]]; then
       --target "$rust_target" \
       ${profile_args[@]+"${profile_args[@]}"} \
       --no-default-features \
-      --features audio,friends
+      --features "$cargo_features"
   )
 else
   target_dir="$repo/target"
@@ -189,7 +207,7 @@ else
       --target "$rust_target" \
       ${profile_args[@]+"${profile_args[@]}"} \
       --no-default-features \
-      --features audio,friends
+      --features "$cargo_features"
   )
 fi
 

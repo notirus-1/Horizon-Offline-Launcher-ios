@@ -217,10 +217,15 @@ pub struct Settings {
 }
 impl Default for Settings {
     fn default() -> Self {
+        Self::default_for(cfg!(target_os = "ios"))
+    }
+}
+impl Settings {
+    fn default_for(ios: bool) -> Self {
         Self {
             fov: 70.0,
-            render_distance: 12,
-            simulation_distance: 12,
+            render_distance: if ios { 6 } else { 12 },
+            simulation_distance: if ios { 6 } else { 12 },
             sensitivity: 0.5,
             master_volume: 1.0,
             volumes: [1.0; 11],
@@ -258,7 +263,7 @@ impl Default for Settings {
             allow_cursor_changes: true,
             toggle_crouch: false,
             toggle_sprint: false,
-            auto_jump: false,
+            auto_jump: ios,
             language: "en_us".into(),
             force_unicode: false,
             japanese_glyphs: false,
@@ -1185,5 +1190,18 @@ mod tests {
         assert_eq!(again.sound_device, "Headphones");
         let empty = Settings::parse("");
         assert_eq!(empty.sound_device, "");
+    }
+
+    #[test]
+    fn ios_defaults_use_mobile_distances_and_auto_jump() {
+        let ios = Settings::default_for(true);
+        assert_eq!(ios.render_distance, 6);
+        assert_eq!(ios.simulation_distance, 6);
+        assert!(ios.auto_jump);
+
+        let desktop = Settings::default_for(false);
+        assert_eq!(desktop.render_distance, 12);
+        assert_eq!(desktop.simulation_distance, 12);
+        assert!(!desktop.auto_jump);
     }
 }

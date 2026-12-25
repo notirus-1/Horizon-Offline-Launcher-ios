@@ -599,6 +599,11 @@ impl Game<'_> {
             font.reset_cache();
             self.ui.chat.rescale(&self.gui.atlas);
         }
+        let prev_style = self.touch.style();
+        self.touch.apply_settings(self.settings.extras.touch);
+        if self.touch.style() != prev_style {
+            horizon_client::touch::save_style(std::path::Path::new("."), self.touch.style());
+        }
         // 3D skin layers: a skin's slabs are built when it is resolved, so a
         // change here rebuilds the players already on screen (the Options
         // screen keeps resolving them every frame; this covers the console

@@ -117,6 +117,13 @@ pub fn backups_path(saves: &Path) -> PathBuf {
 
 pub(super) fn open_folder(path: &Path) -> crate::Result<()> {
     fs::create_dir_all(path)?;
+    if cfg!(target_os = "ios") {
+        log::info!(
+            "Horizon: browse {} in the iOS Files app (On My iPhone > Horizon)",
+            path.display()
+        );
+        return Ok(());
+    }
     let path = fs::canonicalize(path)?;
     let program = if cfg!(target_os = "windows") {
         "explorer"

@@ -982,5 +982,20 @@
   "horizon.recipe_transfer.missing": "Missing Items",
   "horizon.recipe_transfer.no_room": "Inventory full",
   "horizon.recipe_transfer.unavailable": "Recipe does not fit this menu",
-  "horizon.recipe_transfer.unsupported": "Server requires a known recipe"
+  "horizon.recipe_transfer.unsupported": "Server requires a known recipe",
+  "horizon.pages.open.touch": "Touch Settings...",
+  "horizon.pages.touch": "Touch Settings",
+  "horizon.pages.touch.tooltip": "On-screen touch controls: layout style, button size, look sensitivity, opacity and jump/sneak swap.",
+  "horizon.options.touch.style": "Control Style",
+  "horizon.options.touch.style.tooltip": "Choose between the modern floating Joystick layout and the classic 5-button Cross D-Pad.",
+  "horizon.options.touch.style.joystick": "Joystick",
+  "horizon.options.touch.style.dpad": "Classic D-Pad",
+  "horizon.options.touch.button_scale": "Button Size",
+  "horizon.options.touch.button_scale.tooltip": "Size of the on-screen touch controls.",
+  "horizon.options.touch.sensitivity": "Touch Sensitivity",
+  "horizon.options.touch.sensitivity.tooltip": "How fast dragging on the screen turns the camera.",
+  "horizon.options.touch.opacity": "Opacity",
+  "horizon.options.touch.opacity.tooltip": "Visibility of the on-screen touch controls.",
+  "horizon.options.touch.swap_jump_sneak": "Swap Jump & Sneak",
+  "horizon.options.touch.swap_jump_sneak.tooltip": "Swaps the Jump and Sneak button positions in the modern Joystick layout."
 }

@@ -61,7 +61,6 @@ const LEFT_MOVE_ZONE_FRAC: f32 = 0.42;
 
 const DPAD_CELL_DP: f32 = 46.0;
 const DPAD_GAP_DP: f32 = 4.0;
-const DPAD_STEP_DP: f32 = DPAD_CELL_DP + DPAD_GAP_DP;
 
 const MENU_CLOSE_SIZE_DP: f32 = 36.0;
 const MENU_CLOSE_MARGIN_RIGHT_DP: f32 = 48.0;
@@ -124,6 +123,24 @@ impl TouchStyle {
         match self {
             TouchStyle::Joystick => TouchStyle::Dpad,
             TouchStyle::Dpad => TouchStyle::Joystick,
+        }
+    }
+}
+
+impl From<crate::extras::TouchLayoutStyle> for TouchStyle {
+    fn from(style: crate::extras::TouchLayoutStyle) -> Self {
+        match style {
+            crate::extras::TouchLayoutStyle::Joystick => TouchStyle::Joystick,
+            crate::extras::TouchLayoutStyle::Dpad => TouchStyle::Dpad,
+        }
+    }
+}
+
+impl From<TouchStyle> for crate::extras::TouchLayoutStyle {
+    fn from(style: TouchStyle) -> Self {
+        match style {
+            TouchStyle::Joystick => crate::extras::TouchLayoutStyle::Joystick,
+            TouchStyle::Dpad => crate::extras::TouchLayoutStyle::Dpad,
         }
     }
 }
@@ -303,6 +320,8 @@ struct Layout {
     dpad_up_left: RectDp,
     dpad_up_right: RectDp,
     // Joystick mode right action cluster
+    joy_fly_up: CircleDp,
+    joy_fly_down: CircleDp,
     joy_jump: CircleDp,
     joy_sneak: CircleDp,
     joy_attack: CircleDp,
@@ -316,10 +335,16 @@ struct Layout {
     dpad_fly_down: RectDp,
     dpad_swap: CircleDp,
     dpad_dismount: CircleDp,
+    scale: f32,
 }
 
 impl Layout {
+    #[cfg(test)]
     fn from_context(ctx: &TouchContext) -> Self {
+        Self::from_context_with(ctx, &crate::extras::TouchSettings::default())
+    }
+
+    fn from_context_with(ctx: &TouchContext, settings: &crate::extras::TouchSettings) -> Self {
         let (dp_w, dp_h, density) = dp_metrics(ctx.screen_px);
         let gui_scale = ctx.gui_scale.max(1.0);
         let gui_w = if ctx.gui_size.0 > 0.0 {
@@ -332,10 +357,10 @@ impl Layout {
         } else {
             (ctx.screen_px[1] as f32).max(1.0) / gui_scale
         };
-        Self::build(dp_w, dp_h, density, gui_w, gui_h, gui_scale)
+        Self::build(dp_w, dp_h, density, gui_w, gui_h, gui_scale, settings)
     }
 
-    fn from_ui(ui: &Ui) -> Self {
+    fn from_ui_with(ui: &Ui, settings: &crate::extras::TouchSettings) -> Self {
         Self::build(
             ui.w,
             ui.h,
@@ -343,10 +368,21 @@ impl Layout {
             ui.batch.width,
             ui.batch.height,
             ui.batch.scale.max(1.0),
+            settings,
         )
     }
 
-    fn build(dp_w: f32, dp_h: f32, density: f32, gui_w: f32, gui_h: f32, gui_scale: f32) -> Self {
+    fn build(
+        dp_w: f32,
+        dp_h: f32,
+        density: f32,
+        gui_w: f32,
+        gui_h: f32,
+        gui_scale: f32,
+        settings: &crate::extras::TouchSettings,
+    ) -> Self {
+        let s = settings.clamped().button_scale;
+
         // Centered 4-pill top bar.
         let top_total_w = 4.0 * TOP_PILL_W_DP + 3.0 * TOP_PILL_GAP_DP;
         let top_x0 = (dp_w - top_total_w) * 0.5;
@@ -386,25 +422,29 @@ impl Layout {
         );
 
         // Modern PE Joystick resting position and Sprint toggle pill.
-        let stick_cx = SAFE_LEFT_DP + 22.0 + STICK_RADIUS_DP;
-        let stick_cy = dp_h - SAFE_BOTTOM_DP - 22.0 - STICK_RADIUS_DP;
-        let stick_rest = CircleDp::new(stick_cx, stick_cy, STICK_RADIUS_DP);
+        let stick_r = STICK_RADIUS_DP * s;
+        let stick_cx = SAFE_LEFT_DP + 22.0 * s + stick_r;
+        let stick_cy = dp_h - SAFE_BOTTOM_DP - 22.0 * s - stick_r;
+        let stick_rest = CircleDp::new(stick_cx, stick_cy, stick_r);
         let sprint_pill = RectDp::new(
-            stick_cx - 24.0,
-            stick_cy - STICK_RADIUS_DP - 38.0,
-            48.0,
-            26.0,
+            stick_cx - 24.0 * s,
+            stick_cy - stick_r - 38.0 * s,
+            48.0 * s,
+            26.0 * s,
         );
 
         // Classic PE 5-button cross D-pad (+ dynamic ↖ / ↗ diagonal cells).
+        let dpad_cell = DPAD_CELL_DP * s;
+        let dpad_gap = DPAD_GAP_DP * s;
+        let dpad_step = dpad_cell + dpad_gap;
         let dpad_x0 = SAFE_LEFT_DP + 12.0;
-        let dpad_y0 = dp_h - SAFE_BOTTOM_DP - (3.0 * DPAD_CELL_DP + 2.0 * DPAD_GAP_DP) - 8.0;
+        let dpad_y0 = dp_h - SAFE_BOTTOM_DP - (3.0 * dpad_cell + 2.0 * dpad_gap) - 8.0;
         let cell = |col: f32, row: f32| {
             RectDp::new(
-                dpad_x0 + col * DPAD_STEP_DP,
-                dpad_y0 + row * DPAD_STEP_DP,
-                DPAD_CELL_DP,
-                DPAD_CELL_DP,
+                dpad_x0 + col * dpad_step,
+                dpad_y0 + row * dpad_step,
+                dpad_cell,
+                dpad_cell,
             )
         };
         let dpad_up_left = cell(0.0, 0.0);
@@ -420,20 +460,27 @@ impl Layout {
         let by = dp_h - SAFE_BOTTOM_DP;
 
         // Modern PE Joystick ergonomic right-side action cluster.
-        let joy_sneak = CircleDp::new(rx - 30.0, by - 28.0, 22.0);
-        let joy_jump = CircleDp::new(rx - 30.0, by - 92.0, 26.0);
-        let joy_attack = CircleDp::new(rx - 102.0, by - 60.0, 28.0);
-        let joy_use = CircleDp::new(rx - 94.0, by - 128.0, 24.0);
-        let joy_swap = CircleDp::new(rx - 30.0, by - 152.0, 18.0);
-        let joy_dismount = CircleDp::new(rx - 156.0, by - 104.0, 18.0);
+        // Fly Up is always the upper slot and Fly Down the lower slot; on ground,
+        // `swap_jump_sneak` swaps the Jump and Sneak button positions.
+        let joy_fly_down = CircleDp::new(rx - 30.0 * s, by - 28.0 * s, 22.0 * s);
+        let joy_fly_up = CircleDp::new(rx - 30.0 * s, by - 92.0 * s, 26.0 * s);
+        let (joy_jump, joy_sneak) = if settings.swap_jump_sneak {
+            (joy_fly_down, joy_fly_up)
+        } else {
+            (joy_fly_up, joy_fly_down)
+        };
+        let joy_attack = CircleDp::new(rx - 102.0 * s, by - 60.0 * s, 28.0 * s);
+        let joy_use = CircleDp::new(rx - 94.0 * s, by - 128.0 * s, 24.0 * s);
+        let joy_swap = CircleDp::new(rx - 30.0 * s, by - 152.0 * s, 18.0 * s);
+        let joy_dismount = CircleDp::new(rx - 156.0 * s, by - 104.0 * s, 18.0 * s);
 
         // Classic PE D-Pad right-side Jump / vertical Fly stack + Swap / Dismount.
-        let dpad_jump = CircleDp::new(rx - 44.0, by - 64.0, 27.0);
-        let dpad_fly_up = RectDp::new(rx - 66.0, by - 142.0, 44.0, 40.0);
-        let dpad_fly_center = RectDp::new(rx - 66.0, by - 96.0, 44.0, 36.0);
-        let dpad_fly_down = RectDp::new(rx - 66.0, by - 54.0, 44.0, 40.0);
-        let dpad_swap = CircleDp::new(rx - 44.0, by - 168.0, 18.0);
-        let dpad_dismount = CircleDp::new(rx - 108.0, by - 64.0, 18.0);
+        let dpad_jump = CircleDp::new(rx - 44.0 * s, by - 64.0 * s, 27.0 * s);
+        let dpad_fly_up = RectDp::new(rx - 66.0 * s, by - 142.0 * s, 44.0 * s, 40.0 * s);
+        let dpad_fly_center = RectDp::new(rx - 66.0 * s, by - 96.0 * s, 44.0 * s, 36.0 * s);
+        let dpad_fly_down = RectDp::new(rx - 66.0 * s, by - 54.0 * s, 44.0 * s, 40.0 * s);
+        let dpad_swap = CircleDp::new(rx - 44.0 * s, by - 168.0 * s, 18.0 * s);
+        let dpad_dismount = CircleDp::new(rx - 108.0 * s, by - 64.0 * s, 18.0 * s);
 
         Self {
             dp_w,
@@ -457,6 +504,8 @@ impl Layout {
             dpad_center,
             dpad_up_left,
             dpad_up_right,
+            joy_fly_up,
+            joy_fly_down,
             joy_jump,
             joy_sneak,
             joy_attack,
@@ -469,6 +518,7 @@ impl Layout {
             dpad_fly_down,
             dpad_swap,
             dpad_dismount,
+            scale: s,
         }
     }
 
@@ -529,10 +579,11 @@ impl Layout {
 
     /// Clamp the floating joystick anchor so the ring stays comfortably on screen.
     fn clamp_stick_anchor(&self, dp: [f32; 2]) -> [f32; 2] {
-        let min_x = SAFE_LEFT_DP + STICK_RADIUS_DP * 0.5;
-        let max_x = (self.dp_w * LEFT_MOVE_ZONE_FRAC - STICK_RADIUS_DP * 0.5).max(min_x);
-        let min_y = TOP_BAR_BOTTOM_DP + STICK_RADIUS_DP * 0.5;
-        let max_y = (self.dp_h - SAFE_BOTTOM_DP - STICK_RADIUS_DP * 0.5).max(min_y);
+        let half_r = self.stick_rest.r * 0.5;
+        let min_x = SAFE_LEFT_DP + half_r;
+        let max_x = (self.dp_w * LEFT_MOVE_ZONE_FRAC - half_r).max(min_x);
+        let min_y = TOP_BAR_BOTTOM_DP + half_r;
+        let max_y = (self.dp_h - SAFE_BOTTOM_DP - half_r).max(min_y);
         [dp[0].clamp(min_x, max_x), dp[1].clamp(min_y, max_y)]
     }
 
@@ -559,14 +610,14 @@ impl Layout {
 
     /// Resolve a finger sliding between Fly Up and Fly Down in Joystick mode.
     fn joy_fly_slide(&self, dp: [f32; 2]) -> FlySlide {
-        let min_x = self.joy_jump.cx - 44.0;
-        let max_x = self.joy_jump.cx + 44.0;
-        let min_y = self.joy_jump.cy - self.joy_jump.r - 12.0;
-        let max_y = self.joy_sneak.cy + self.joy_sneak.r + 12.0;
+        let min_x = self.joy_fly_up.cx - 44.0 * self.scale;
+        let max_x = self.joy_fly_up.cx + 44.0 * self.scale;
+        let min_y = self.joy_fly_up.cy - self.joy_fly_up.r - 12.0 * self.scale;
+        let max_y = self.joy_fly_down.cy + self.joy_fly_down.r + 12.0 * self.scale;
         if !(min_x..=max_x).contains(&dp[0]) || !(min_y..=max_y).contains(&dp[1]) {
             return FlySlide::None;
         }
-        let mid_y = (self.joy_jump.cy + self.joy_sneak.cy) * 0.5;
+        let mid_y = (self.joy_fly_up.cy + self.joy_fly_down.cy) * 0.5;
         if dp[1] <= mid_y {
             FlySlide::Up
         } else {
@@ -755,6 +806,7 @@ struct Finger {
 pub struct TouchControls {
     visible: bool,
     style: TouchStyle,
+    settings: crate::extras::TouchSettings,
     fingers: Vec<Finger>,
     pulses: Vec<ButtonPulse>,
     fly_descend_active: bool,
@@ -778,9 +830,14 @@ impl TouchControls {
         let visible =
             cfg!(target_os = "ios") || std::env::var_os("HORIZON_TOUCH").is_some_and(|v| v != "0");
         let style = saved_style.map(TouchStyle::parse).unwrap_or_default();
+        let settings = crate::extras::TouchSettings {
+            style: style.into(),
+            ..Default::default()
+        };
         Self {
             visible,
             style,
+            settings,
             fingers: Vec::new(),
             pulses: Vec::new(),
             fly_descend_active: false,
@@ -807,6 +864,29 @@ impl TouchControls {
 
     pub fn set_style(&mut self, style: TouchStyle) {
         self.style = style;
+        self.settings.style = style.into();
+    }
+
+    pub fn settings(&self) -> crate::extras::TouchSettings {
+        self.settings
+    }
+
+    /// Apply persisted [`crate::extras::TouchSettings`] live (style, button scale, look
+    /// sensitivity, overlay opacity, and jump/sneak swap).
+    pub fn apply_settings(&mut self, settings: crate::extras::TouchSettings) {
+        let clamped = settings.clamped();
+        let next_style: TouchStyle = clamped.style.into();
+        if next_style != self.style {
+            self.fingers.retain(|f| {
+                !matches!(
+                    f.role,
+                    FingerRole::Joystick { .. } | FingerRole::Dpad { .. }
+                )
+            });
+            self.sprint_lock = false;
+        }
+        self.style = next_style;
+        self.settings = clamped;
     }
 
     /// Active PE mining circle center in dp, if a viewport finger is currently mining.
@@ -888,7 +968,7 @@ impl TouchControls {
         if !touch.location.x.is_finite() || !touch.location.y.is_finite() {
             return out;
         }
-        let layout = Layout::from_context(ctx);
+        let layout = Layout::from_context_with(ctx, &self.settings);
         let dp = layout.px_to_dp(touch.location);
         let gui = layout.px_to_gui(touch.location);
 
@@ -933,6 +1013,7 @@ impl TouchControls {
                 TopAction::Perspective => self.push_pulse(PulseKind::Button(Button::Select), now),
                 TopAction::Style => {
                     self.style = self.style.toggle();
+                    self.settings.style = self.style.into();
                     // Drop any active movement finger when switching between Joystick and D-pad.
                     self.fingers.retain(|f| {
                         !matches!(
@@ -968,7 +1049,7 @@ impl TouchControls {
         match self.style {
             TouchStyle::Joystick => {
                 if ctx.flying {
-                    if layout.joy_jump.contains(dp) {
+                    if layout.joy_fly_up.contains(dp) {
                         self.record_jump_tap(ctx.may_fly, now);
                         return FingerRole::FlySlider {
                             state: FlySlide::Up,
@@ -977,7 +1058,7 @@ impl TouchControls {
                             triggered_double_tap: false,
                         };
                     }
-                    if layout.joy_sneak.contains(dp) {
+                    if layout.joy_fly_down.contains(dp) {
                         return FingerRole::FlySlider {
                             state: FlySlide::Down,
                             started_on_center: false,
@@ -1146,14 +1227,16 @@ impl TouchControls {
         };
         let mut pulse_sprint = false;
         let style = self.style;
+        let sens = self.settings.sensitivity;
+        let stick_r = layout.stick_rest.r.max(1.0);
         match &mut self.fingers[idx].role {
             FingerRole::Joystick {
                 anchor_dp,
                 vector,
                 sprint_latched,
             } => {
-                let raw_x = (dp[0] - anchor_dp[0]) / STICK_RADIUS_DP;
-                let raw_y = -(dp[1] - anchor_dp[1]) / STICK_RADIUS_DP;
+                let raw_x = (dp[0] - anchor_dp[0]) / stick_r;
+                let raw_y = -(dp[1] - anchor_dp[1]) / stick_r;
                 let len = raw_x.hypot(raw_y);
                 *vector = if len > 1.0 {
                     [raw_x / len, raw_y / len]
@@ -1206,7 +1289,10 @@ impl TouchControls {
                 let dy_dp = dp[1] - last_dp[1];
                 *last_dp = dp;
                 if dx_dp != 0.0 || dy_dp != 0.0 {
-                    out.push(TouchOutput::Look { dx_dp, dy_dp });
+                    out.push(TouchOutput::Look {
+                        dx_dp: dx_dp * sens,
+                        dy_dp: dy_dp * sens,
+                    });
                 }
             }
             FingerRole::HotbarSlot {
@@ -1233,7 +1319,10 @@ impl TouchControls {
                             let dx_dp = dp[0] - last_dp[0];
                             let dy_dp = dp[1] - last_dp[1];
                             if dx_dp != 0.0 || dy_dp != 0.0 {
-                                out.push(TouchOutput::Look { dx_dp, dy_dp });
+                                out.push(TouchOutput::Look {
+                                    dx_dp: dx_dp * sens,
+                                    dy_dp: dy_dp * sens,
+                                });
                             }
                             Some(ViewportPhase::FreeLook { last_dp: dp })
                         } else if now.saturating_duration_since(*started_at)
@@ -1258,7 +1347,10 @@ impl TouchControls {
                         let dy_dp = dp[1] - last_dp[1];
                         *last_dp = dp;
                         if dx_dp != 0.0 || dy_dp != 0.0 {
-                            out.push(TouchOutput::Look { dx_dp, dy_dp });
+                            out.push(TouchOutput::Look {
+                                dx_dp: dx_dp * sens,
+                                dy_dp: dy_dp * sens,
+                            });
                         }
                         None
                     }
@@ -1510,24 +1602,36 @@ impl TouchControls {
         if !self.visible {
             return;
         }
-        let mut ui = Ui::new(atlas, batch, (0.0, 0.0));
-        let layout = Layout::from_ui(&ui);
+        let start_vertex = batch.vertices.len();
+        {
+            let mut ui = Ui::new(atlas, batch, (0.0, 0.0));
+            let layout = Layout::from_ui_with(&ui, &self.settings);
 
-        self.draw_top_bar(&mut ui, &layout);
-        match self.style {
-            TouchStyle::Joystick => {
-                self.draw_joystick(&mut ui, &layout, ctx);
-                self.draw_joystick_actions(&mut ui, &layout, ctx);
+            self.draw_top_bar(&mut ui, &layout);
+            match self.style {
+                TouchStyle::Joystick => {
+                    self.draw_joystick(&mut ui, &layout, ctx);
+                    self.draw_joystick_actions(&mut ui, &layout, ctx);
+                }
+                TouchStyle::Dpad => {
+                    self.draw_dpad(&mut ui, &layout, ctx);
+                    self.draw_dpad_actions(&mut ui, &layout, ctx);
+                }
             }
-            TouchStyle::Dpad => {
-                self.draw_dpad(&mut ui, &layout, ctx);
-                self.draw_dpad_actions(&mut ui, &layout, ctx);
+            self.draw_hotbar_extras(&mut ui, &layout, now);
+            self.draw_mining_circle(&mut ui, ctx);
+
+            ui.finish();
+        }
+        let factor = (self.settings.opacity / 0.75).clamp(0.25, 1.4);
+        if (factor - 1.0).abs() > 1e-4 {
+            for v in &mut batch.vertices[start_vertex..] {
+                let a = (((v.color >> 24) as f32) * factor)
+                    .round()
+                    .clamp(0.0, 255.0) as u32;
+                v.color = (v.color & 0x00ff_ffff) | (a << 24);
             }
         }
-        self.draw_hotbar_extras(&mut ui, &layout, now);
-        self.draw_mining_circle(&mut ui, ctx);
-
-        ui.finish();
     }
 
     fn is_top_pressed(&self, action: TopAction) -> bool {
@@ -1558,6 +1662,7 @@ impl TouchControls {
     }
 
     fn draw_joystick(&self, ui: &mut Ui, layout: &Layout, ctx: &TouchContext) {
+        let s = layout.scale;
         // Compact Sprint toggle pill above the resting joystick.
         let sprint_pressed = self
             .fingers
@@ -1565,8 +1670,8 @@ impl TouchControls {
             .any(|f| matches!(f.role, FingerRole::SprintPill));
         let sprint_on = ctx.sprinting || self.sprint_lock;
         let (sp_fill, sp_border, sp_ink) = button_colors(sprint_pressed, sprint_on);
-        draw_pill(ui, layout.sprint_pill, 13.0, sp_fill, sp_border);
-        draw_icon_double_right(ui, layout.sprint_pill.center(), 5.5, sp_ink);
+        draw_pill(ui, layout.sprint_pill, 13.0 * s, sp_fill, sp_border);
+        draw_icon_double_right(ui, layout.sprint_pill.center(), 5.5 * s, sp_ink);
 
         let active_stick = self.fingers.iter().find_map(|f| match f.role {
             FingerRole::Joystick {
@@ -1582,9 +1687,11 @@ impl TouchControls {
             None => (layout.stick_rest.center(), [0.0, 0.0], false),
         };
         let active = active_stick.is_some();
+        let stick_r = layout.stick_rest.r;
+        let knob_r = STICK_KNOB_RADIUS_DP * s;
 
         // Outer translucent ring.
-        let base_circle = CircleDp::new(base_center[0], base_center[1], STICK_RADIUS_DP);
+        let base_circle = CircleDp::new(base_center[0], base_center[1], stick_r);
         let base_fill = if active { PLATE_IDLE } else { PLATE_SUBTLE };
         let base_border = if sprint_ring {
             color::ACCENT
@@ -1597,11 +1704,11 @@ impl TouchControls {
 
         // Four subtle cardinal notch ticks inside the ring.
         let notch_col = color::hex(0xFFFFFF, if active { 145 } else { 85 });
-        let r_tick = STICK_RADIUS_DP - 8.0;
+        let r_tick = stick_r - 8.0 * s;
         draw_chevron_up(
             ui,
             [base_center[0], base_center[1] - r_tick],
-            4.5,
+            4.5 * s,
             if sprint_ring {
                 color::ACCENT
             } else {
@@ -1611,26 +1718,26 @@ impl TouchControls {
         draw_chevron_down(
             ui,
             [base_center[0], base_center[1] + r_tick],
-            4.5,
+            4.5 * s,
             notch_col,
         );
         draw_chevron_left(
             ui,
             [base_center[0] - r_tick, base_center[1]],
-            4.5,
+            4.5 * s,
             notch_col,
         );
         draw_chevron_right(
             ui,
             [base_center[0] + r_tick, base_center[1]],
-            4.5,
+            4.5 * s,
             notch_col,
         );
 
         // Inner thumb knob displaced by unit-circle vector.
-        let knob_cx = base_center[0] + vector[0] * (STICK_RADIUS_DP - STICK_KNOB_RADIUS_DP * 0.5);
-        let knob_cy = base_center[1] - vector[1] * (STICK_RADIUS_DP - STICK_KNOB_RADIUS_DP * 0.5);
-        let knob = CircleDp::new(knob_cx, knob_cy, STICK_KNOB_RADIUS_DP);
+        let knob_cx = base_center[0] + vector[0] * (stick_r - knob_r * 0.5);
+        let knob_cy = base_center[1] - vector[1] * (stick_r - knob_r * 0.5);
+        let knob = CircleDp::new(knob_cx, knob_cy, knob_r);
         let (k_fill, k_border) = if sprint_ring {
             (color::with_alpha(color::ACCENT, 0.85), BORDER_PRESSED)
         } else if active {
@@ -1642,6 +1749,7 @@ impl TouchControls {
     }
 
     fn draw_joystick_actions(&self, ui: &mut Ui, layout: &Layout, ctx: &TouchContext) {
+        let s = layout.scale;
         let jump_pressed = self.fingers.iter().any(|f| {
             matches!(
                 f.role,
@@ -1682,42 +1790,41 @@ impl TouchControls {
             .iter()
             .any(|f| matches!(f.role, FingerRole::Dismount));
 
-        // Jump / Fly Up circle.
-        let (jf, jb, ji) = button_colors(jump_pressed, false);
-        draw_circle(ui, layout.joy_jump, jf, jb);
+        // Jump / Fly Up and Sneak / Fly Down circles.
         if ctx.flying {
-            draw_icon_double_up(ui, layout.joy_jump.center(), 8.5, ji);
-        } else {
-            draw_icon_arrow_up(ui, layout.joy_jump.center(), 10.0, ji);
-        }
+            let (jf, jb, ji) = button_colors(jump_pressed, false);
+            draw_circle(ui, layout.joy_fly_up, jf, jb);
+            draw_icon_double_up(ui, layout.joy_fly_up.center(), 8.5 * s, ji);
 
-        // Sneak / Fly Down circle.
-        if ctx.flying {
             let (df, db, di) = button_colors(fly_down_pressed, false);
-            draw_circle(ui, layout.joy_sneak, df, db);
-            draw_icon_double_down(ui, layout.joy_sneak.center(), 7.5, di);
+            draw_circle(ui, layout.joy_fly_down, df, db);
+            draw_icon_double_down(ui, layout.joy_fly_down.center(), 7.5 * s, di);
         } else {
+            let (jf, jb, ji) = button_colors(jump_pressed, false);
+            draw_circle(ui, layout.joy_jump, jf, jb);
+            draw_icon_arrow_up(ui, layout.joy_jump.center(), 10.0 * s, ji);
+
             let (sf, sb, si) = button_colors(sneak_pressed, ctx.sneaking);
             draw_circle(ui, layout.joy_sneak, sf, sb);
-            draw_icon_sneak(ui, layout.joy_sneak.center(), 8.5, si);
+            draw_icon_sneak(ui, layout.joy_sneak.center(), 8.5 * s, si);
         }
 
         if !ctx.spectator {
             // Attack / Mine primary circle (sword icon).
             let (af, ab, ai) = button_colors(attack_pressed, false);
             draw_circle(ui, layout.joy_attack, af, ab);
-            draw_icon_sword(ui, layout.joy_attack.center(), 11.5, ai);
+            draw_icon_sword(ui, layout.joy_attack.center(), 11.5 * s, ai);
 
             // Place / Use circle (isometric block icon).
             let (uf, ub, ui_col) = button_colors(use_pressed, false);
             draw_circle(ui, layout.joy_use, uf, ub);
-            draw_icon_cube(ui, layout.joy_use.center(), 9.5, ui_col);
+            draw_icon_cube(ui, layout.joy_use.center(), 9.5 * s, ui_col);
 
             // Swap Offhand pill.
             if ctx.has_offhand_or_main {
                 let (wf, wb, wi) = button_colors(swap_pressed, false);
                 draw_circle(ui, layout.joy_swap, wf, wb);
-                draw_icon_swap(ui, layout.joy_swap.center(), 7.5, wi);
+                draw_icon_swap(ui, layout.joy_swap.center(), 7.5 * s, wi);
             }
         }
 
@@ -1725,7 +1832,7 @@ impl TouchControls {
         if ctx.riding {
             let (rf, rb, ri) = button_colors(dismount_pressed, false);
             draw_circle(ui, layout.joy_dismount, rf, rb);
-            draw_icon_dismount(ui, layout.joy_dismount.center(), 7.0, ri);
+            draw_icon_dismount(ui, layout.joy_dismount.center(), 7.0 * s, ri);
         }
     }
 
@@ -3453,5 +3560,154 @@ mod tests {
             assert!(ended.is_empty(), "no duplicate release ({style})");
             ctx.flying = true;
         }
+    }
+
+    #[test]
+    fn touch_settings_apply_scale_sensitivity_opacity_and_swap_jump_sneak() {
+        use crate::extras::{TouchLayoutStyle, TouchSettings};
+
+        let ctx = test_ctx();
+        let pad_settings = PadSettings::default();
+        let t0 = Instant::now();
+
+        // 1. button_scale scales joystick, D-pad, and action button radii proportionally.
+        let small = Layout::from_context_with(
+            &ctx,
+            &TouchSettings {
+                button_scale: 0.75,
+                ..Default::default()
+            },
+        );
+        let large = Layout::from_context_with(
+            &ctx,
+            &TouchSettings {
+                button_scale: 1.50,
+                ..Default::default()
+            },
+        );
+        assert!(
+            (large.stick_rest.r / small.stick_rest.r - 2.0).abs() < 1e-4,
+            "stick radius scales 2x from 0.75 to 1.50"
+        );
+        assert!(
+            (large.joy_attack.r / small.joy_attack.r - 2.0).abs() < 1e-4,
+            "action radius scales 2x from 0.75 to 1.50"
+        );
+        assert!(
+            (large.dpad_up.w / small.dpad_up.w - 2.0).abs() < 1e-4,
+            "dpad cell scales 2x from 0.75 to 1.50"
+        );
+
+        // 2. sensitivity multiplies emitted Look deltas.
+        let mut tc = TouchControls::new(None);
+        tc.apply_settings(TouchSettings {
+            sensitivity: 1.75,
+            ..Default::default()
+        });
+        let start = dp_to_px(&ctx, [700.0, 200.0]);
+        let moved = dp_to_px(&ctx, [720.0, 210.0]);
+        tc.on_touch(mk_touch(1, TouchPhase::Started, start), &ctx, t0);
+        let out = tc.on_touch(
+            mk_touch(1, TouchPhase::Moved, moved),
+            &ctx,
+            t0 + Duration::from_millis(16),
+        );
+        assert!(
+            out.iter().any(|o| matches!(
+                o,
+                TouchOutput::Look { dx_dp, dy_dp }
+                    if (*dx_dp - 35.0).abs() < 0.05 && (*dy_dp - 17.5).abs() < 0.05
+            )),
+            "expected Look scaled by 1.75x, got {out:?}"
+        );
+
+        // 3. swap_jump_sneak swaps ground Jump & Sneak slots, while flying keeps Fly Up above Fly Down.
+        let swapped_cfg = TouchSettings {
+            style: TouchLayoutStyle::Joystick,
+            swap_jump_sneak: true,
+            ..Default::default()
+        };
+        let swapped_layout = Layout::from_context_with(&ctx, &swapped_cfg);
+        assert!(
+            swapped_layout.joy_jump.cy > swapped_layout.joy_sneak.cy,
+            "swapped Jump sits below Sneak on ground"
+        );
+        assert!(
+            swapped_layout.joy_fly_up.cy < swapped_layout.joy_fly_down.cy,
+            "Fly Up stays above Fly Down when flying"
+        );
+
+        let mut tc = TouchControls::new(None);
+        tc.apply_settings(swapped_cfg);
+        // Pressing the lower slot on ground triggers Jump (Button::South).
+        let lower_px = dp_to_px(&ctx, swapped_layout.joy_fly_down.center());
+        tc.on_touch(mk_touch(10, TouchPhase::Started, lower_px), &ctx, t0);
+        assert!(tc.pad_state(&pad_settings).held(Button::South));
+        assert!(!tc.pad_state(&pad_settings).held(Button::RightStick));
+        tc.on_touch(
+            mk_touch(10, TouchPhase::Ended, lower_px),
+            &ctx,
+            t0 + Duration::from_millis(20),
+        );
+        // Pressing the upper slot on ground triggers Sneak pulse (Button::RightStick).
+        let upper_px = dp_to_px(&ctx, swapped_layout.joy_fly_up.center());
+        tc.on_touch(
+            mk_touch(11, TouchPhase::Started, upper_px),
+            &ctx,
+            t0 + Duration::from_millis(40),
+        );
+        assert!(tc.pad_state(&pad_settings).held(Button::RightStick));
+        tc.on_touch(
+            mk_touch(11, TouchPhase::Ended, upper_px),
+            &ctx,
+            t0 + Duration::from_millis(60),
+        );
+        // While flying, the lower slot still descends (FlyDescend(true)).
+        let mut fly_ctx = ctx;
+        fly_ctx.flying = true;
+        fly_ctx.may_fly = true;
+        let fly_out = tc.on_touch(
+            mk_touch(12, TouchPhase::Started, lower_px),
+            &fly_ctx,
+            t0 + Duration::from_millis(80),
+        );
+        assert_eq!(fly_out, vec![TouchOutput::FlyDescend(true)]);
+
+        // 4. opacity scales emitted HUD vertex alphas.
+        let atlas = HudAtlas::boot();
+        let mut tc_dim = TouchControls::new(None);
+        tc_dim.set_visible(true);
+        tc_dim.apply_settings(TouchSettings {
+            opacity: 0.25,
+            ..Default::default()
+        });
+        let mut batch_dim = HudBatch::new(ctx.screen_px);
+        tc_dim.draw_gameplay(&atlas, &mut batch_dim, &ctx, t0);
+
+        let mut tc_full = TouchControls::new(None);
+        tc_full.set_visible(true);
+        tc_full.apply_settings(TouchSettings {
+            opacity: 1.0,
+            ..Default::default()
+        });
+        let mut batch_full = HudBatch::new(ctx.screen_px);
+        tc_full.draw_gameplay(&atlas, &mut batch_full, &ctx, t0);
+
+        assert!(!batch_dim.vertices.is_empty());
+        assert_eq!(batch_dim.vertices.len(), batch_full.vertices.len());
+        let avg_alpha = |batch: &HudBatch| -> f64 {
+            batch
+                .vertices
+                .iter()
+                .map(|v| f64::from((v.color >> 24) & 0xff))
+                .sum::<f64>()
+                / batch.vertices.len() as f64
+        };
+        assert!(
+            avg_alpha(&batch_dim) < avg_alpha(&batch_full) * 0.5,
+            "dim alpha {} should be noticeably lower than full alpha {}",
+            avg_alpha(&batch_dim),
+            avg_alpha(&batch_full)
+        );
     }
 }

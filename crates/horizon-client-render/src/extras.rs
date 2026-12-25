@@ -192,7 +192,156 @@ pub struct Extras {
     pub three_d_skin_layers: bool,
     /// The PvP & HUD page's options (`pvp`).
     pub pvp: crate::pvp::Pvp,
+    /// Pocket Edition touch controls settings (`horizon-extras.txt`).
+    pub touch: TouchSettings,
 }
+
+/// Preferred Pocket Edition touch control layout (`touchStyle` in `horizon-extras.txt`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TouchLayoutStyle {
+    /// Floating virtual joystick on the left + ergonomic right action cluster.
+    #[default]
+    Joystick,
+    /// Classic 5-button cross D-pad on the left + jump/fly cluster on the right.
+    Dpad,
+}
+
+impl TouchLayoutStyle {
+    pub fn name(self) -> &'static str {
+        match self {
+            TouchLayoutStyle::Joystick => "joystick",
+            TouchLayoutStyle::Dpad => "dpad",
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        if value.trim().eq_ignore_ascii_case("dpad") {
+            TouchLayoutStyle::Dpad
+        } else {
+            TouchLayoutStyle::Joystick
+        }
+    }
+
+    pub fn toggle(self) -> Self {
+        match self {
+            TouchLayoutStyle::Joystick => TouchLayoutStyle::Dpad,
+            TouchLayoutStyle::Dpad => TouchLayoutStyle::Joystick,
+        }
+    }
+}
+
+/// On-screen touch control preferences persisted in `horizon-extras.txt`
+/// so vanilla `options.txt` stays untouched.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TouchSettings {
+    /// Control layout (`joystick` or `dpad`).
+    pub style: TouchLayoutStyle,
+    /// Scale multiplier for touch controls (`0.75..=1.50`, default `1.0`).
+    pub button_scale: f32,
+    /// Look drag sensitivity multiplier (`0.50..=2.00`, default `1.0`).
+    pub sensitivity: f32,
+    /// Touch HUD overlay opacity (`0.25..=1.00`, default `0.75`).
+    pub opacity: f32,
+    /// Swap Jump and Sneak button positions in modern Joystick layout.
+    pub swap_jump_sneak: bool,
+}
+
+impl TouchSettings {
+    pub const BUTTON_SCALE_MIN: f32 = 0.75;
+    pub const BUTTON_SCALE_MAX: f32 = 1.50;
+    pub const SENSITIVITY_MIN: f32 = 0.50;
+    pub const SENSITIVITY_MAX: f32 = 2.00;
+    pub const OPACITY_MIN: f32 = 0.25;
+    pub const OPACITY_MAX: f32 = 1.00;
+
+    pub fn clamped(mut self) -> Self {
+        self.button_scale = if self.button_scale.is_finite() {
+            self.button_scale
+                .clamp(Self::BUTTON_SCALE_MIN, Self::BUTTON_SCALE_MAX)
+        } else {
+            1.0
+        };
+        self.sensitivity = if self.sensitivity.is_finite() {
+            self.sensitivity
+                .clamp(Self::SENSITIVITY_MIN, Self::SENSITIVITY_MAX)
+        } else {
+            1.0
+        };
+        self.opacity = if self.opacity.is_finite() {
+            self.opacity.clamp(Self::OPACITY_MIN, Self::OPACITY_MAX)
+        } else {
+            0.75
+        };
+        self
+    }
+
+    pub fn parse_line(&mut self, key: &str, value: &str) -> bool {
+        match key {
+            "touchStyle" => {
+                self.style = TouchLayoutStyle::parse(value);
+                true
+            }
+            "touchButtonScale" => {
+                if let Ok(v) = value.parse::<f32>()
+                    && v.is_finite()
+                {
+                    self.button_scale = v.clamp(Self::BUTTON_SCALE_MIN, Self::BUTTON_SCALE_MAX);
+                }
+                true
+            }
+            "touchSensitivity" => {
+                if let Ok(v) = value.parse::<f32>()
+                    && v.is_finite()
+                {
+                    self.sensitivity = v.clamp(Self::SENSITIVITY_MIN, Self::SENSITIVITY_MAX);
+                }
+                true
+            }
+            "touchOpacity" => {
+                if let Ok(v) = value.parse::<f32>()
+                    && v.is_finite()
+                {
+                    self.opacity = v.clamp(Self::OPACITY_MIN, Self::OPACITY_MAX);
+                }
+                true
+            }
+            "touchSwapJumpSneak" => {
+                match value {
+                    "true" => self.swap_jump_sneak = true,
+                    "false" => self.swap_jump_sneak = false,
+                    _ => {}
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn serialize(&self, text: &mut String) {
+        let clamped = self.clamped();
+        text.push_str(&format!(
+            "touchStyle:{}\ntouchButtonScale:{}\ntouchSensitivity:{}\ntouchOpacity:{}\ntouchSwapJumpSneak:{}\n",
+            clamped.style.name(),
+            clamped.button_scale,
+            clamped.sensitivity,
+            clamped.opacity,
+            bool_text(clamped.swap_jump_sneak),
+        ));
+    }
+}
+
+impl Default for TouchSettings {
+    fn default() -> Self {
+        Self {
+            style: TouchLayoutStyle::Joystick,
+            button_scale: 1.0,
+            sensitivity: 1.0,
+            opacity: 0.75,
+            swap_jump_sneak: false,
+        }
+    }
+}
+
 impl Default for Extras {
     fn default() -> Self {
         Self {
@@ -250,6 +399,7 @@ impl Default for Extras {
             horizon_listed: true,
             three_d_skin_layers: false,
             pvp: Default::default(),
+            touch: Default::default(),
         }
     }
 }
@@ -368,7 +518,9 @@ impl Extras {
                 horizon_cosmetics::prefs::LISTED => e.horizon_listed = flag(e.horizon_listed),
                 SKIN_LAYERS_KEY => e.three_d_skin_layers = flag(e.three_d_skin_layers),
                 key => {
-                    e.pvp.parse_line(key, value);
+                    if !e.touch.parse_line(key, value) {
+                        e.pvp.parse_line(key, value);
+                    }
                 }
             }
         }
@@ -441,6 +593,7 @@ impl Extras {
         );
         text.push_str(&format!("{EMOTE_KEY}:{}\n", self.emote_key));
         self.pvp.serialize(&mut text);
+        self.touch.serialize(&mut text);
         text
     }
     /// Adopts the settings `options.txt` held before they moved here, while
@@ -1253,5 +1406,37 @@ mod tests {
         for item in rows().into_iter().flatten() {
             assert!(!item.caption().is_empty() && !item.description().is_empty());
         }
+    }
+
+    #[test]
+    fn touch_settings_round_trip_and_clamping() {
+        let d = Extras::default();
+        assert_eq!(d.touch.style, TouchLayoutStyle::Joystick);
+        assert_eq!(d.touch.button_scale, 1.0);
+        assert_eq!(d.touch.sensitivity, 1.0);
+        assert_eq!(d.touch.opacity, 0.75);
+        assert!(!d.touch.swap_jump_sneak);
+        assert_eq!(Extras::parse(&d.serialize()).touch, d.touch);
+
+        let mut custom = d.clone();
+        custom.touch = TouchSettings {
+            style: TouchLayoutStyle::Dpad,
+            button_scale: 1.35,
+            sensitivity: 1.6,
+            opacity: 0.45,
+            swap_jump_sneak: true,
+        };
+        let parsed = Extras::parse(&custom.serialize());
+        assert_eq!(parsed.touch, custom.touch);
+
+        // Out-of-range and malformed values clamp or fall back cleanly.
+        let clamped = Extras::parse(
+            "touchStyle:unknown\ntouchButtonScale:9.0\ntouchSensitivity:0.1\ntouchOpacity:NaN\ntouchSwapJumpSneak:maybe\n",
+        );
+        assert_eq!(clamped.touch.style, TouchLayoutStyle::Joystick);
+        assert_eq!(clamped.touch.button_scale, TouchSettings::BUTTON_SCALE_MAX);
+        assert_eq!(clamped.touch.sensitivity, TouchSettings::SENSITIVITY_MIN);
+        assert_eq!(clamped.touch.opacity, 0.75);
+        assert!(!clamped.touch.swap_jump_sneak);
     }
 }
